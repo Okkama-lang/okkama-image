@@ -175,8 +175,14 @@ async test "a long thumbnail leaves an unrelated task its pace" {
 }
 
 async test "a timed-out resize returns within a band, and the picture stays usable" {
+    // The same resize as in "a cancelled task stops its native work",
+    // timed to the end first. The host waits for a cancelled native call to
+    // return, so a timeout settles when the native loop sees the request.
     let source = await Fixtures().gradient(64, 48);
     let big = await source.resized(width: 8000, height: 6000, filter: Filter.nearest);
+    let whole = Elapsed();
+    await big.resized(width: 7000, height: 5000, filter: Filter.lanczos3);
+    let uncancelled = whole.millis();
     let limited is Within<Picture> = Within(
         origin: big.resized(width: 7000, height: 5000, filter: Filter.lanczos3),
         limit: Duration(seconds: rat(5, 1000)),
@@ -192,15 +198,22 @@ async test "a timed-out resize returns within a band, and the picture stays usab
     };
     let took = timing.millis();
     Stdout().writeln(
-        "    8000 x 6000 -> 7000 x 5000 under a 5 ms limit: ",
+        "    8000 x 6000 -> 7000 x 5000, Lanczos3: ",
+        uncancelled.string(),
+        " ms whole; under a 5 ms limit: ",
         outcome,
         " after ",
         took.string(),
         " ms"
     );
     test.is(outcome, "timed out");
-    // A band of 64 result rows, not the whole resize, is what it waited for.
-    test.ok(took < 1000);
+    // Long enough that a stop is told apart from a run to the end.
+    test.ok(uncancelled >= 150);
+    // A band of 64 result rows, not the rest of the resize, is what it
+    // waited for: well under the whole run, and within the README's bound
+    // of one uninterruptible stage (about half a second), with slack for CI.
+    test.ok(took * 3 < uncancelled);
+    test.ok(took < 750);
     let after = await big.thumbnail(width: 100, height: 100);
     test.is([after.width(), after.height()], [100, 75]);
 }
