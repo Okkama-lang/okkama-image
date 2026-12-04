@@ -287,6 +287,32 @@ fn resizing_in_bands_matches_one_pass_resize() {
 }
 
 #[test]
+fn band_arithmetic_never_crops_past_the_source() {
+    // 60 x 40 -> 2400 x 1600: 1536 x (40 / 1600) + 64 x (40 / 1600) = 40.00000000000001 rows, so the
+    // last band used to end past the source and the resizer refused it.
+    let wide = picture(60, 40, Layout::Rgb).resize(2400, 1600, Filter::Lanczos3, &never).unwrap();
+    assert_eq!((wide.width(), wide.height()), (2400, 1600));
+    // Awkward ratios: primes, one-row edges, up- and downscales, exact and inexact band splits.
+    let heights = [1, 2, 3, 7, 13, 40, 61, 64, 97, 127, 641, 1009];
+    let mut checked = 0;
+    for &h in &heights {
+        for dh in heights.iter().chain(&[65, 129, 1600, 1601, 2399]).copied() {
+            for layout in [Layout::Gray, Layout::Rgba] {
+                for filter in [Filter::Nearest, Filter::Lanczos3] {
+                    let resized = picture(3, h, layout)
+                        .resize(2, dh, filter, &never)
+                        .unwrap_or_else(|e| panic!("3x{h} -> 2x{dh} {layout:?} {filter:?}: {e}"));
+                    assert_eq!((resized.width(), resized.height(), resized.layout()), (2, dh, layout));
+                    assert_eq!(resized.pixels().len(), 2 * dh as usize * layout.channels());
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 12 * 17 * 4);
+}
+
+#[test]
 fn resize_obeys_the_limits_of_its_picture() {
     let limits = Limits { max_width: 500, max_height: 400, max_pixels: 150_000, ..Limits::DEFAULT };
     let p = Picture::from_pixels(100, 100, Layout::Rgb, pattern(100, 100, Layout::Rgb, 2), limits).unwrap();

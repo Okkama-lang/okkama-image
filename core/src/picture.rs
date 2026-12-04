@@ -103,6 +103,19 @@ fn resize_failed(error: impl std::fmt::Display) -> Error {
     Error::new(Kind::Failed, format!("resize: {error}"))
 }
 
+/// Where in the source the result rows `top .. top + rows` come from, as (first row, rows):
+/// `top × scale` and `rows × scale`, where `scale` is source height / result height. Rounding can carry the end of the last band past
+/// the source (60 → 1600 rows: 40.00000000000001), which the resizer refuses, so the band is cut
+/// at the source's bottom edge exactly. Bands that already fit keep their values bit for bit.
+fn source_band(source_height: f64, scale: f64, top: u32, rows: u32) -> (f64, f64) {
+    let band_top = f64::from(top) * scale;
+    let mut band_height = f64::from(rows) * scale;
+    while band_top + band_height > source_height {
+        band_height = (source_height - band_top).min(band_height.next_down());
+    }
+    (band_top, band_height)
+}
+
 impl Picture {
     /// A picture over raw pixels, rows top to bottom, no padding: exactly width × height ×
     /// channels bytes.
@@ -226,15 +239,17 @@ impl Picture {
         };
         let mut result = fr::images::Image::new(width, height, kind);
         let mut resizer = fr::Resizer::new();
-        let scale = f64::from(self.height) / f64::from(height);
+        let source_height = f64::from(self.height);
+        let scale = source_height / f64::from(height);
         let mut top = 0;
         while top < height {
             let rows = budget::BAND_ROWS.min(height - top);
+            let (band_top, band_height) = source_band(source_height, scale, top, rows);
             let options = fr::ResizeOptions::new().resize_alg(filter.algorithm()).use_alpha(false).crop(
                 0.0,
-                f64::from(top) * scale,
+                band_top,
                 f64::from(self.width),
-                f64::from(rows) * scale,
+                band_height,
             );
             let mut band = fr::images::CroppedImageMut::new(&mut result, 0, top, width, rows).map_err(resize_failed)?;
             match &premultiplied {

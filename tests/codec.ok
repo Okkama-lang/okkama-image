@@ -231,6 +231,21 @@ async test "a uniform picture stays uniform when resized" {
     test.is(pixels.slice(pixels.size() - 3, pixels.size()), [byte(200), byte(10), byte(30)]);
 }
 
+async test "enlarging 60 x 40 to 2400 x 1600 covers the source exactly" {
+    // The source rows of the last band of 64 came to 40.00000000000001 in
+    // floating point, past the source, and the resize failed.
+    let picture = await Pixels(
+        width: 60,
+        height: 40,
+        layout: Layout.rgb,
+        bytes: Fixtures().pixels(60, 40, Layout.rgb)
+    ).picture();
+    for [Filter.nearest, Filter.bilinear, Filter.lanczos3] -> filter {
+        let large = await picture.resized(width: 2400, height: 1600, filter: filter);
+        test.is([large.width(), large.height()], [2400, 1600]);
+    }
+}
+
 async test "pictures keep their limits through resizing and encoding" {
     let f = Fixtures();
     let limits = Limits(max_width: 500, max_height: 400, max_pixels: 150000);
