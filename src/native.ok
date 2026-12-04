@@ -1,0 +1,69 @@
+module image/native;
+
+// The native surface of okkama-image (Rust, C ABI 1). Use the wrapper module
+// image instead: it owns release, names the codes below and maps failures to
+// ImageError.
+//
+// Limits travel as five ints: max_input_bytes, max_width, max_height,
+// max_pixels, max_memory. A format is 0 PNG, 1 JPEG; a layout 0 gray, 1 gray
+// with alpha, 2 RGB, 3 RGBA; a filter 0 nearest, 1 box, 2 bilinear,
+// 3 Catmull-Rom, 4 Mitchell, 5 Lanczos3; a PNG compression 0 fast,
+// 1 balanced, 2 best. Every async function runs on the blocking pool and
+// stops early when its task is cancelled.
+
+// Decoded 8-bit pixels and the limits they were made under; Picture owns its
+// release.
+native object Image;
+
+// The header: [format, width, height, EXIF orientation 1-8, layout, bit depth,
+// upright width, upright height]. Decodes nothing.
+native async probe(bytes is @byte, limits is @int) is @int;
+
+// Decodes a PNG or JPEG under the limits, upright if apply_orientation.
+native async decode(bytes is @byte, limits is @int, apply_orientation is bool) is Image;
+
+// A picture over raw pixels, rows top to bottom, no padding.
+native async from_pixels(
+    width is int,
+    height is int,
+    layout is int,
+    pixels is @byte,
+    limits is @int
+) is Image;
+
+// [width, height, layout, source format or -1].
+native shape(image is Image) is @int;
+
+// The picture's limits, as five ints.
+native limits_of(image is Image) is @int;
+
+// A copy of the pixels.
+native async pixels(image is Image) is @byte;
+
+// A copy that fits in width x height, aspect ratio kept, never enlarged.
+native async thumbnail(image is Image, width is int, height is int, filter is int) is Image;
+
+// A copy resized to exactly width x height.
+native async resize(image is Image, width is int, height is int, filter is int) is Image;
+
+// PNG bytes.
+native async png(image is Image, compression is int) is @byte;
+
+// JPEG bytes at quality 1-100; alpha is dropped.
+native async jpeg(image is Image, quality is int) is @byte;
+
+// Decode, orient, fit and encode in one job.
+native async thumbnail_bytes(
+    bytes is @byte,
+    limits is @int,
+    apply_orientation is bool,
+    width is int,
+    height is int,
+    filter is int,
+    format is int,
+    quality is int,
+    compression is int
+) is @byte;
+
+// Releases the picture; jobs still running keep their own reference.
+native release(image is Image) is void;

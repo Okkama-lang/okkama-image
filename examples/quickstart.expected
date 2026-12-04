@@ -1,0 +1,5 @@
+PNG 96x64, 8-bit
+same pixels: true
+thumbnail: JPEG 32x21
+not an image: ImageError.unsupported_format
+over max_pixels: ImageError.too_large
