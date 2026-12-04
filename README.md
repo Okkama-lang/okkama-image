@@ -329,8 +329,11 @@ started; they are bounded by the limits. On macOS arm64 (M2 Max), release build,
 | encode PNG fast / best | 299 / 26 726 | yes, every 64 rows |
 
 So a cancelled call returns after at most one uninterruptible stage, about half a second at the
-default limits. Tested from Okkama: a resize of 8000 × 6000 under a 5 ms limit returned after
-14 ms; a cancelled 24-megapixel thumbnail after 115 ms, the length of its PNG decode. The host
+default limits. Tested from Okkama (`tests/tasks.ok`) on a Lanczos3 resize of 8000 × 6000 to
+7000 × 5000, about 390 ms when run to the end: under a 5 ms timeout it returned after 10 ms, and
+cancelled 20 ms in it settled after 1 to 3 ms. Both tests time the uncancelled resize first and
+require the stop to take under a third of it and under 750 ms, so a native loop that ignored the
+request fails them (it settled after 384 ms and 354 ms with the band check disabled). The host
 discards the result of a cancelled call (#1257, #1290); every call here is a pure function of its
 inputs, so nothing is lost and nothing is left half-done.
 
