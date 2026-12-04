@@ -102,11 +102,11 @@ impl Limits {
         Ok(())
     }
 
-    /// The same bounds for the `image` crate's decoders, as a second fence.
+    /// The memory bound for the `image` crate's PNG decoder, a second fence (it also bounds the
+    /// inflated size of text and ICC chunks). Dimensions are left to `check_dimensions`, which
+    /// classifies them with a precise message; the header has been read by then, nothing more.
     pub(crate) fn for_image(&self) -> image::Limits {
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(self.max_width);
-        limits.max_image_height = Some(self.max_height);
+        let mut limits = image::Limits::no_limits();
         limits.max_alloc = Some(self.max_memory);
         limits
     }

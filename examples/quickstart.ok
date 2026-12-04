@@ -1,0 +1,91 @@
+module quickstart;
+
+import "pkg/image/src/image" take EncodedImage, Pixels, Layout, Format, Limits, ImageError;
+import "io/stdout" take Stdout;
+
+// Makes a small RGB gradient from raw pixels, writes it as PNG and JPEG,
+// reads the headers back, makes a thumbnail in one call, and shows what
+// untrusted input that is not an image, or is too large, turns into.
+
+// The format's name.
+object Named {
+    has format is Format;
+
+    // For format.
+    Named(:format);
+
+    // "PNG" or "JPEG".
+    string() is string {
+        match format {
+            case Format.png: "PNG";
+            case Format.jpeg: "JPEG";
+        }
+    }
+}
+
+async main() is int {
+    let out = Stdout();
+    let width = 96;
+    let height = 64;
+    let pixels = (0..width * height * 3).map() -> i {
+        let pixel = (i / 3).int();
+        let x = pixel % width;
+        let y = (pixel / width).int();
+        match i % 3 {
+            case 0: byte((x * 255 / (width - 1)).int());
+            case 1: byte((y * 255 / (height - 1)).int());
+            case _: byte(128);
+        }
+    };
+    let picture = await Pixels(width: width, height: height, layout: Layout.rgb, bytes: pixels)
+        .picture();
+
+    // PNG is lossless: decoding it gives the same pixels back.
+    let png = await picture.png();
+    let info = await png.info();
+    out.writeln(
+        Named(format: info.format()).string(),
+        " ",
+        info.width().string(),
+        "x",
+        info.height().string(),
+        ", ",
+        info.bit_depth().string(),
+        "-bit"
+    );
+    let decoded = await png.picture();
+    out.writeln("same pixels: ", (await decoded.pixels()) == pixels);
+
+    // A JPEG thumbnail that fits in 32 x 32, made in one native call.
+    let thumbnail = await png.thumbnail(width: 32, height: 32, format: Format.jpeg, quality: 80);
+    let small = await thumbnail.info();
+    out.writeln(
+        "thumbnail: ",
+        Named(format: small.format()).string(),
+        " ",
+        small.width().string(),
+        "x",
+        small.height().string()
+    );
+
+    // Untrusted input: typed errors, nothing decoded.
+    let text = try {
+        await EncodedImage(bytes: [byte(60), byte(104), byte(116), byte(109), byte(108)])
+            .picture();
+        "decoded";
+    }
+    catch ImageError.unsupported_format(_message) {
+        "ImageError.unsupported_format";
+    };
+    out.writeln("not an image: ", text);
+    let strict = EncodedImage(bytes: png.bytes(), limits: Limits(max_pixels: 1000));
+    let refused = try {
+        await strict.picture();
+        "decoded";
+    }
+    catch ImageError.too_large(_message) {
+        "ImageError.too_large";
+    };
+    out.writeln("over max_pixels: ", refused);
+    0;
+}

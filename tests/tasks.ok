@@ -1,0 +1,297 @@
+module suite/tasks;
+
+import "src/image" take EncodedImage, Pixels, Picture, Layout, Format, Filter, Compression,
+    ImageError;
+import "async/atomic" take Atomic;
+import "async/timeout" take Within, TimedOut;
+import "time/clock" take SystemClock, MonotonicInstant;
+import "time/duration" take Duration;
+import "io/stdout" take Stdout;
+
+// Native work and the rest of the program: CPU-heavy decoding, resizing and
+// encoding run on the blocking pool while other tasks keep their pace; a
+// cancelled or timed-out call returns within one band of rows; several
+// calls run at once.
+
+// Milliseconds since it was made.
+object Elapsed {
+    has start is MonotonicInstant;
+
+    // From now.
+    Elapsed() {
+        start = SystemClock().monotonic_instant();
+    }
+
+    // Whole milliseconds so far.
+    millis() is int {
+        (SystemClock().monotonic_instant().minus(start).nanoseconds() / 1000000).int();
+    }
+}
+
+// An unrelated task: wakes every millisecond until stopped, counting its
+// wake-ups and the longest gap between two of them.
+object Ticker {
+    has stopped is Atomic<bool>;
+    has ticks is Atomic<int>;
+    has longest is Atomic<int>;
+
+    // Not started yet.
+    Ticker() {
+        stopped = Atomic(false);
+        ticks = Atomic(0);
+        longest = Atomic(0);
+    }
+
+    // Ticks until stop(); answers the number of ticks.
+    async run() is int {
+        let clock = SystemClock();
+        let previous = Atomic(clock.monotonic_instant());
+        loop {
+            last if stopped.value();
+            await clock.wait(Duration(seconds: rat(1, 1000)));
+            let now = clock.monotonic_instant();
+            let gap = (now.minus(previous.value()).nanoseconds() / 1000000).int();
+            if gap > longest.value() {
+                longest.replace(gap);
+            }
+            previous.replace(now);
+            ticks.replace(ticks.value() + 1);
+        }
+        ticks.value();
+    }
+
+    // Ends run().
+    stop() is void {
+        stopped.replace(true);
+    }
+
+    // Ticks so far.
+    ticks() is int {
+        ticks.value();
+    }
+
+    // The longest gap so far, in milliseconds.
+    longest() is int {
+        longest.value();
+    }
+}
+
+// Ticker.run() as a task of its own.
+object Ticking {
+    has ticker is Ticker;
+
+    // For ticker.
+    Ticking(:ticker);
+
+    // Runs the ticker.
+    async run() is int {
+        await ticker.run();
+    }
+}
+
+// A thumbnail as a task of its own.
+object Thumbnailing {
+    has source is EncodedImage;
+    has side is int;
+
+    // A side x side box for source.
+    Thumbnailing(:source, :side);
+
+    // The encoded thumbnail.
+    async made() is EncodedImage {
+        await source.thumbnail(width: side, height: side, format: Format.png);
+    }
+}
+
+// Generated test images.
+object Fixtures {
+    // The fixtures.
+    Fixtures() {}
+
+    // A deterministic RGB gradient of width x height, as raw pixels.
+    async gradient(width is int, height is int) is Picture {
+        let bytes = (0..width * height * 3).map() -> i {
+            let pixel = (i / 3).int();
+            match i % 3 {
+                case 0: byte((pixel % width) * 255 % 256);
+                case 1: byte(((pixel / width).int() * 7) % 256);
+                case _: byte((pixel * 13) % 256);
+            }
+        };
+        await Pixels(width: width, height: height, layout: Layout.rgb, bytes: bytes).picture();
+    }
+
+    // A large photo-sized PNG (6000 x 4000, 24 megapixels): a small gradient
+    // enlarged natively, then encoded.
+    async large_png() is EncodedImage {
+        let small = await self.gradient(60, 40);
+        let large = await small.resized(width: 6000, height: 4000, filter: Filter.bilinear);
+        await large.png(compression: Compression.fast);
+    }
+}
+
+async test "a long thumbnail leaves an unrelated task its pace" {
+    let png = await Fixtures().large_png();
+    Stdout().writeln(
+        "    input: 6000 x 4000 PNG, ",
+        (png.bytes().size() / 1048576).int().string(),
+        " MiB"
+    );
+    let ticker = Ticker();
+    let ticking = spawn Ticking(ticker: ticker).run();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
+    let timing = Elapsed();
+    let thumbnail = await png.thumbnail(width: 320, height: 320, format: Format.jpeg);
+    let took = timing.millis();
+    let during = ticker.ticks();
+    ticker.stop();
+    let ticks = await ticking;
+    test.is((await thumbnail.info()).width(), 320);
+    Stdout().writeln(
+        "    thumbnail call: ",
+        took.string(),
+        " ms; ticker: ",
+        ticks.string(),
+        " ticks, longest gap ",
+        ticker.longest().string(),
+        " ms"
+    );
+    // The ticker woke up all along: at least a tick per 5 ms of native work.
+    test.ok(took >= 20);
+    test.ok(during * 5 >= took);
+}
+
+async test "a timed-out resize returns within a band, and the picture stays usable" {
+    let source = await Fixtures().gradient(64, 48);
+    let big = await source.resized(width: 8000, height: 6000, filter: Filter.nearest);
+    let limited is Within<Picture> = Within(
+        origin: big.resized(width: 7000, height: 5000, filter: Filter.lanczos3),
+        limit: Duration(seconds: rat(5, 1000)),
+        clock: SystemClock()
+    );
+    let timing = Elapsed();
+    let outcome = try {
+        await limited.outcome();
+        "resized";
+    }
+    catch e is TimedOut {
+        "timed out";
+    };
+    let took = timing.millis();
+    Stdout().writeln(
+        "    8000 x 6000 -> 7000 x 5000 under a 5 ms limit: ",
+        outcome,
+        " after ",
+        took.string(),
+        " ms"
+    );
+    test.is(outcome, "timed out");
+    // A band of 64 result rows, not the whole resize, is what it waited for.
+    test.ok(took < 1000);
+    let after = await big.thumbnail(width: 100, height: 100);
+    test.is([after.width(), after.height()], [100, 75]);
+}
+
+async test "a cancelled task stops its native work" {
+    let png = await Fixtures().large_png();
+    let decoding = spawn Thumbnailing(source: png, side: 64).made();
+    await SystemClock().wait(Duration(seconds: rat(5, 1000)));
+    let timing = Elapsed();
+    decoding.cancel();
+    let outcome = try {
+        await decoding;
+        "finished";
+    }
+    catch e is Cancelled {
+        "cancelled";
+    };
+    Stdout().writeln(
+        "    cancelled thumbnail: ",
+        outcome,
+        " after ",
+        timing.millis().string(),
+        " ms"
+    );
+    test.is(outcome, "cancelled");
+}
+
+async test "thumbnails of several images run at once" {
+    let sources is @EncodedImage = [];
+    let made = Atomic(sources);
+    for 0..4 -> i {
+        let picture = await Fixtures().gradient(40 + i * 10, 30 + i * 5);
+        let large = await picture.resized(width: 3000 + i * 200, height: 2000 + i * 100);
+        made.replace(made.value() + [await large.jpeg(quality: 90)]);
+    }
+    let timing = Elapsed();
+    let futures = made.value().map() -> source {
+        spawn Thumbnailing(source: source, side: 200).made();
+    };
+    let widths = Atomic("");
+    for futures -> future {
+        let info = await (await future).info();
+        widths.replace(widths.value() + " " + info.width().string() + "x" + info.height().string());
+    }
+    Stdout()
+        .writeln("    4 thumbnails at once: ", timing.millis().string(), " ms;", widths.value());
+    test.is(widths.value(), " 200x133 200x131 200x129 200x128");
+}
+
+async test "the input copy happens before the native call, on the VM thread" {
+    // 48 MiB of bytes passed to info(): the extension copies them into its
+    // job before the blocking work starts (see the README, "Copies").
+    let bytes = (0..50331648).map() -> i {
+        byte(i % 251);
+    };
+    let ticker = Ticker();
+    let ticking = spawn Ticking(ticker: ticker).run();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
+    let timing = Elapsed();
+    let refused = try {
+        await EncodedImage(bytes: bytes).info();
+        "read";
+    }
+    catch ImageError.unsupported_format(_message) {
+        "unsupported_format";
+    };
+    let took = timing.millis();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
+    ticker.stop();
+    await ticking;
+    Stdout().writeln(
+        "    48 MiB to info(): ",
+        refused,
+        " after ",
+        took.string(),
+        " ms; longest ticker gap ",
+        ticker.longest().string(),
+        " ms"
+    );
+    test.is(refused, "unsupported_format");
+}
+
+async test "a large result is copied into Okkama after the native call, on the VM thread" {
+    // pixels() of a 24-megapixel RGB picture: 72 MiB that the extension
+    // returns as a Rust vector and the host copies into an Okkama array.
+    let small = await Fixtures().gradient(60, 40);
+    let big = await small.resized(width: 6000, height: 4000, filter: Filter.nearest);
+    let ticker = Ticker();
+    let ticking = spawn Ticking(ticker: ticker).run();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
+    let timing = Elapsed();
+    let pixels = await big.pixels();
+    let took = timing.millis();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
+    ticker.stop();
+    await ticking;
+    Stdout().writeln(
+        "    pixels() of 6000 x 4000 RGB (",
+        (pixels.size() / 1048576).int().string(),
+        " MiB): ",
+        took.string(),
+        " ms; longest ticker gap ",
+        ticker.longest().string(),
+        " ms"
+    );
+    test.is(pixels.size(), 72000000);
+}

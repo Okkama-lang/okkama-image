@@ -113,16 +113,8 @@ fn jpeg_info(decoder: &mut JpegDecoder<ZCursor<&[u8]>>) -> Result<Info> {
 /// can see what an oversized image claims to be.
 pub fn probe(bytes: &[u8], limits: &Limits) -> Result<Info> {
     limits.check_input(bytes.len())?;
-    let header_limits = Limits { max_width: Limits::MAX_DIMENSION, max_height: Limits::MAX_DIMENSION, ..*limits };
     match sniff(bytes)? {
-        Format::Png => {
-            let mut no_dimension_limits = header_limits.for_image();
-            no_dimension_limits.max_image_width = None;
-            no_dimension_limits.max_image_height = None;
-            let mut decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), no_dimension_limits)
-                .map_err(Error::from_image)?;
-            png_info(bytes, &mut decoder)
-        }
+        Format::Png => png_info(bytes, &mut png_decoder(bytes, limits)?),
         Format::Jpeg => jpeg_info(&mut JpegDecoder::new_with_options(ZCursor::new(bytes), jpeg_options())),
     }
 }
