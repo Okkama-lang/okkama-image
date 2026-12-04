@@ -103,6 +103,19 @@ object Thumbnailing {
     }
 }
 
+// Resizes a picture to 7000 x 5000 with Lanczos3.
+object Resizing {
+    has picture is Picture;
+
+    // Of picture.
+    Resizing(:picture);
+
+    // The resized copy.
+    async made() is Picture {
+        await picture.resized(width: 7000, height: 5000, filter: Filter.lanczos3);
+    }
+}
+
 // Generated test images.
 object Fixtures {
     // The fixtures.
@@ -193,26 +206,46 @@ async test "a timed-out resize returns within a band, and the picture stays usab
 }
 
 async test "a cancelled task stops its native work" {
-    let png = await Fixtures().large_png();
-    let decoding = spawn Thumbnailing(source: png, side: 64).made();
-    await SystemClock().wait(Duration(seconds: rat(5, 1000)));
+    // A Lanczos3 resize of 48 megapixels to 35: long, and cancellable
+    // between bands of 64 result rows (README, "Concurrency and
+    // cancellation"). The host waits for a cancelled native call to return,
+    // so the time to settle is the time the native loop took to see the
+    // request and stop.
+    let source = await Fixtures().gradient(64, 48);
+    let big = await source.resized(width: 8000, height: 6000, filter: Filter.nearest);
+    let whole = Elapsed();
+    await big.resized(width: 7000, height: 5000, filter: Filter.lanczos3);
+    let uncancelled = whole.millis();
+    let resizing = spawn Resizing(picture: big).made();
+    await SystemClock().wait(Duration(seconds: rat(20, 1000)));
     let timing = Elapsed();
-    decoding.cancel();
+    resizing.cancel();
     let outcome = try {
-        await decoding;
+        await resizing;
         "finished";
     }
     catch e is Cancelled {
         "cancelled";
     };
+    let took = timing.millis();
     Stdout().writeln(
-        "    cancelled thumbnail: ",
+        "    8000 x 6000 -> 7000 x 5000, Lanczos3: ",
+        uncancelled.string(),
+        " ms whole; cancelled: ",
         outcome,
         " after ",
-        timing.millis().string(),
+        took.string(),
         " ms"
     );
     test.is(outcome, "cancelled");
+    // Long enough that a stop is told apart from a run to the end.
+    test.ok(uncancelled >= 150);
+    // It stopped well before the end: within a band of rows, not the rest
+    // of the resize.
+    test.ok(took * 3 < uncancelled);
+    // And within the README's bound, at most one uninterruptible stage
+    // (about half a second), with slack for CI.
+    test.ok(took < 750);
 }
 
 async test "thumbnails of several images run at once" {
