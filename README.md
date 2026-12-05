@@ -18,7 +18,7 @@ License: MIT OR Apache-2.0, at your option; see [License](#license).
 | Component | Version | Notes |
 |---|---|---|
 | Okkama / Blade | 0.7.3 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
-| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, as in the SDK 0.7.4 candidate (Okkama `release/074` at `183536218c49`, crates with LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
+| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, MIT OR Apache-2.0 (each crate with LICENSE-MIT and LICENSE-APACHE), pinned at Okkama `cef6eed4c` on `release/074`, not public yet; earlier runs on `183536218c49` (crates with the GPL LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
 | Rust | 1.97 or later (edition 2024) | builds the extension through Blade; no C toolchain, no system libraries |
 | `image` | 0.25.10 (pinned; MIT or Apache-2.0) | PNG decoding (`png` underneath), the JPEG encoder |
 | `zune-jpeg` | 0.5.15 (pinned; MIT, Apache-2.0 or Zlib) | JPEG decoding, strict mode, SIMD |
@@ -71,16 +71,20 @@ code. Cargo finds the SDK through source replacement:
    directory = "/PATH/TO/sdk/crates"
    ```
 
-For the SDK 0.7.4 candidate (`183536218c4974dbe638a881cd6d367ef29e029f`) the packed crates are as
-below; each carries the project's LICENSE (Okkama #1238). CI requires these bytes.
+For the pinned SDK candidate (`cef6eed4cbcfdc4f9cd19798479297be3a987763`, the SDK under MIT OR
+Apache-2.0, Okkama #1238) the packed crates are as below; each carries LICENSE-MIT and
+LICENSE-APACHE. CI requires these bytes, together with that commit. The commit is not public yet,
+so CI cannot fetch it until it is.
 
 | Crate | sha256 |
 |---|---|
-| `okkama-ext-0.1.0.crate` | `be7ae499fa33d0f86a050ad5617bd84e6b1868ef93a1817e1c9d1b85d4a39211` |
-| `okkama-ext-abi-0.1.0.crate` | `514da5d29c86586aa61706bfe736e4fcc135dc39fb5e3d5f6d82501f8a8e3554` |
-| `okkama-ext-macros-0.1.0.crate` | `50951a7998385bfa24c90fdb6b473339191c8af81a6381095d5aa902a7404699` |
+| `okkama-ext-0.1.0.crate` | `63dd4e2d03965e546f530e7c33e19f462e76bd953a8189cbf31f76bedc1a62b3` |
+| `okkama-ext-abi-0.1.0.crate` | `4a66988b8a9700a1365d36cac1bf7b53bcc008388565a3daecae5e607d5bdf31` |
+| `okkama-ext-macros-0.1.0.crate` | `b1371e19eeb31fb8c5aaf4041851a30177547e755dd6796b9afdad059e141f2b` |
 
-**Candidate run** (not a release check): on that commit, released Okkama 0.7.3 and Rust 1.97.1,
+**Candidate run** (not a release check) on the previous candidate
+`183536218c4974dbe638a881cd6d367ef29e029f` (crates with the project's GPL LICENSE: `okkama-ext`
+`be7ae499…9211`, `okkama-ext-abi` `514da5d2…3554`, `okkama-ext-macros` `50951a79…4699`): on that commit, released Okkama 0.7.3 and Rust 1.97.1,
 the clean consumer, the suites and `declared.ok` (each plain and with `OKKAMA_EXT_CHECK=1`) passed
 locally on macOS arm64 and in CI on Linux x86_64 and macOS arm64
 ([run 47501128905](https://github.com/Okkama-lang/okkama-image/actions/runs/47501128905)). Inputs,
@@ -499,10 +503,12 @@ token, no secrets ([runs](https://github.com/Okkama-lang/okkama-image/actions/wo
   release and pinned) and runs `scripts/check.sh`.
 - **core** (Ubuntu 24.04 x86_64 and macOS 15 arm64): `rustfmt --check` (core and native glue),
   clippy `-D warnings`, `--locked` build, codec, hostile-input and memory tests.
-- **sdk**: picks where the SDK comes from: the commit in `OKKAMA_SDK_COMMIT` (or the `sdk_candidate`
-  input of a manual run), else crates.io once `okkama-ext` 0.1.0 is published there.
+- **sdk**: picks where the SDK comes from: the commit in `OKKAMA_SDK_COMMIT` with the sha256 of its
+  three crates in `OKKAMA_SDK_CRATE_SHA256` (or both inputs `sdk_candidate` and `sdk_crate_sha256`
+  of a manual run), else crates.io once `okkama-ext` 0.1.0 is published there. A commit without the
+  sha256 of all three crates, or sha256 without a commit, fails.
 - **extension** (natively on Ubuntu 24.04 x86_64 and macOS 15 arm64, no emulation): checks out the
-  public Okkama at that commit (sparse: `okkama-rs/`, `tools/sdk/`), packs the SDK with
+  Okkama at that commit (sparse: `okkama-rs/`, `tools/sdk/`), packs the SDK with
   `scripts/sdk-candidate.sh` and requires each `.crate` to have the sha256 pinned in
   `OKKAMA_SDK_CRATE_SHA256` (the values above), then runs `scripts/okkama-tests.sh`: the clean
   consumer in an empty environment, the quickstart through `blade build`/`blade run`,
@@ -578,7 +584,7 @@ any additional terms or conditions.
 
 The native library is built from `native/` and `core/` together with the Rust crates pinned in
 `native/Cargo.lock` and the Okkama Rust SDK. Those keep their own licenses, and whoever
-distributes a built library has to follow them too. At the SDK revision this package currently
-builds against, the SDK crates (`okkama-ext`, `okkama-ext-abi`, `okkama-ext-macros`) are
-GPL-3.0-only; a distributed library that links them may have to meet GPL-3.0 terms until it is
-built against an SDK under MIT OR Apache-2.0.
+distributes a built library has to follow them too. The SDK crates (`okkama-ext`,
+`okkama-ext-abi`, `okkama-ext-macros`) are MIT OR Apache-2.0 from the SDK revision this package
+pins (Okkama `cef6eed4c`, #1238) on; SDK revisions before it, such as 183536218, were
+GPL-3.0-only.
