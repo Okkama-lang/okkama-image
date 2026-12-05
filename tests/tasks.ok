@@ -3,7 +3,7 @@ module suite/tasks;
 import "src/image" take EncodedImage, Pixels, Picture, Layout, Format, Filter, Compression,
     ImageError;
 import "async/atomic" take Atomic;
-import "async/timeout" take Within, TimedOut;
+import "async/timeout" take Within, Before, TimedOut;
 import "time/clock" take SystemClock, MonotonicInstant;
 import "time/duration" take Duration;
 import "io/stdout" take Stdout;
@@ -259,6 +259,87 @@ async test "a cancelled task stops its native work" {
     // And within the README's bound, at most one uninterruptible stage
     // (about half a second), with slack for CI.
     test.ok(took < 750);
+}
+
+async test "Within and Before give the value when it is in time and TimedOut when they stop the work" {
+    // The deadline wrappers over native calls: a generous limit gives the
+    // origin's value; a short one stops a cancellable resize within a band;
+    // a decode, which runs to the end of its stage once started, settles
+    // after that stage, and the host discards its result (TimedOut, not a
+    // late value).
+    let clock = SystemClock();
+    let source = await Fixtures().gradient(64, 48);
+    let big = await source.resized(width: 8000, height: 6000, filter: Filter.nearest);
+    let generous is Within<Picture> = Within(
+        origin: big.thumbnail(width: 160, height: 160),
+        limit: Duration(seconds: rat(10, 1)),
+        clock: clock
+    );
+    let small = await generous.outcome();
+    test.is([small.width(), small.height()], [160, 120]);
+    let in_time is Before<Picture> = Before(
+        origin: big.thumbnail(width: 80, height: 80),
+        deadline: clock.monotonic_instant().plus(Duration(seconds: rat(10, 1))),
+        clock: clock
+    );
+    let smaller = await in_time.outcome();
+    test.is([smaller.width(), smaller.height()], [80, 60]);
+
+    let stopping is Before<Picture> = Before(
+        origin: big.resized(width: 7000, height: 5000, filter: Filter.lanczos3),
+        deadline: clock.monotonic_instant().plus(Duration(seconds: rat(5, 1000))),
+        clock: clock
+    );
+    let timing = Elapsed();
+    let resized = try {
+        await stopping.outcome();
+        "resized";
+    }
+    catch e is TimedOut {
+        "timed out";
+    };
+    let resize_took = timing.millis();
+
+    let png = await (await Fixtures().gradient(60, 40))
+        .resized(width: 6000, height: 4000, filter: Filter.bilinear);
+    let encoded = await png.png(compression: Compression.fast);
+    let whole = Elapsed();
+    await encoded.picture();
+    let decode_whole = whole.millis();
+    let decoding is Within<Picture> = Within(
+        origin: encoded.picture(),
+        limit: Duration(seconds: rat(5, 1000)),
+        clock: clock
+    );
+    let decode_timing = Elapsed();
+    let decoded = try {
+        await decoding.outcome();
+        "decoded";
+    }
+    catch e is TimedOut {
+        "timed out";
+    };
+    let decode_took = decode_timing.millis();
+    Stdout().writeln(
+        "    Before 5 ms on a 7000 x 5000 resize: ",
+        resized,
+        " after ",
+        resize_took.string(),
+        " ms; Within 5 ms on a 6000 x 4000 PNG decode (",
+        decode_whole.string(),
+        " ms whole): ",
+        decoded,
+        " after ",
+        decode_took.string(),
+        " ms"
+    );
+    test.is(resized, "timed out");
+    test.ok(resize_took < 750);
+    test.is(decoded, "timed out");
+    // At most the one uninterruptible stage, with slack for CI.
+    test.ok(decode_took < 750);
+    // Both pictures stay usable.
+    test.is((await big.thumbnail(width: 100, height: 100)).width(), 100);
 }
 
 async test "thumbnails of several images run at once" {
