@@ -16,7 +16,8 @@
 #     on the library Blade built, plainly and with OKKAMA_EXT_CHECK=1;
 #  6. tests/memory/declared.ok: a picture's pixels are declared to the host
 #     (#[state(bytes = held)], Okkama #1301), so `--max-memory 64M` stops the
-#     run that makes a 108 MB picture, which runs to its end without a budget.
+#     run that makes a 108 MB picture, which runs to its end without a budget;
+#     plainly and with OKKAMA_EXT_CHECK=1.
 #
 # Needs okkama and blade (0.7.3) and cargo (Rust 1.97+) on PATH, rsync.
 #
@@ -31,7 +32,7 @@
 #
 # OKKAMA_IMAGE_CHECK_ONLY=1 stops after step 2 (no Cargo, no SDK).
 # OKKAMA_IMAGE_TEST_DIR is where to work (default .test/blade; emptied first).
-# OKKAMA_IMAGE_SUITES_CHECKED=0 skips the OKKAMA_EXT_CHECK=1 pass of step 5.
+# OKKAMA_IMAGE_SUITES_CHECKED=0 skips the OKKAMA_EXT_CHECK=1 passes of steps 5 and 6.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 work="${OKKAMA_IMAGE_TEST_DIR:-$here/.test/blade}"
@@ -132,18 +133,22 @@ for check in 0 1; do
     done
 done
 
-# 6. The pixels' memory reaches the host's accounting.
-echo "== tests/memory/declared.ok without a budget, then with --max-memory 64M"
-clean okkama run --ext "$lib" tests/declared.ok | tee "$work/declared.out"
-[[ "$(cat "$work/declared.out")" == 6000x6000 ]] || status=1
-if clean okkama run --max-memory 64M --ext "$lib" tests/declared.ok > "$work/declared-budget.out" 2>&1; then
-    echo "a 108 MB picture under --max-memory 64M ran to its end: its pixels were not declared" >&2
-    status=1
-elif ! grep -q "Execution budget exhausted: memory" "$work/declared-budget.out"; then
-    cat "$work/declared-budget.out" >&2
-    status=1
-else
-    sed 's/^/    /' "$work/declared-budget.out"
-fi
+# 6. The pixels' memory reaches the host's accounting, plainly and with OKKAMA_EXT_CHECK=1.
+for check in 0 1; do
+    if [[ $check == 1 && "${OKKAMA_IMAGE_SUITES_CHECKED:-1}" == 0 ]]; then continue; fi
+    echo "== OKKAMA_EXT_CHECK=$check tests/memory/declared.ok without a budget, then with --max-memory 64M"
+    clean OKKAMA_EXT_CHECK=$check okkama run --ext "$lib" tests/declared.ok | tee "$work/declared.out"
+    [[ "$(cat "$work/declared.out")" == 6000x6000 ]] || status=1
+    if clean OKKAMA_EXT_CHECK=$check okkama run --max-memory 64M --ext "$lib" tests/declared.ok \
+        > "$work/declared-budget.out" 2>&1; then
+        echo "a 108 MB picture under --max-memory 64M ran to its end: its pixels were not declared" >&2
+        status=1
+    elif ! grep -q "Execution budget exhausted: memory" "$work/declared-budget.out"; then
+        cat "$work/declared-budget.out" >&2
+        status=1
+    else
+        sed 's/^/    /' "$work/declared-budget.out"
+    fi
+done
 [[ $status == 0 ]] && echo "Okkama suites passed" || echo "OKKAMA SUITES FAILED" >&2
 exit $status
