@@ -337,14 +337,20 @@ state is made; a picture never grows, so that figure stays true. What this chang
 |---|---|---|---|
 | 0.7.3 (release) | none (SDK before #1301) | — | 702 MiB |
 | 0.7.3 (release) | pixels | — | 37 MiB |
-| 0.7.4 candidate, built from `9b0bcf240c62` | none | 1 | 702 MiB |
-| 0.7.4 candidate, built from `9b0bcf240c62` | pixels | 61 | 37 MiB |
+| 0.7.4 candidate `54f9821b4` (Packages archive) | none | — | 702 MiB |
+| 0.7.4 candidate `54f9821b4` (Packages archive) | pixels | — | 37 MiB |
+| 0.7.4, built from `54f9821b4` (and earlier from `9b0bcf240c62`) | none | 1 | 702 MiB |
+| 0.7.4, built from `54f9821b4` (and earlier from `9b0bcf240c62`) | pixels | 61 | 37 MiB |
 
-  With one live 6000 × 6000 picture (108 MB) beside them, the 0.7.4 candidate keeps counting the
-  live picture's bytes after each collection (#1324), so the next collection waits for about as
-  much again: 8 collections, max RSS 243 MiB. Released 0.7.3 counts declared bytes only until the
-  next collection, so it collects after every picture: max RSS 140 MiB. Without declared bytes both
-  reach 805 MiB. (Collections from `OKKAMA_DEV=gc`, which released 0.7.3 does not report.)
+  With one live 6000 × 6000 picture (108 MB) beside them, the 0.7.4 host keeps counting the live
+  picture's bytes after each collection (#1324), so the next collection waits for about as much
+  again: 8 collections, max RSS 243 MiB. Released 0.7.3 counts declared bytes only until the next
+  collection, so it collects after every picture: max RSS 140 MiB. Without declared bytes both
+  reach 805 MiB. Collections come from `OKKAMA_DEV=gc`, which the packaged binaries (0.7.3 and the
+  0.7.4 candidate alike) do not report; hence the counts from a release build of the same commit.
+  The 0.7.4 changes after `9b0bcf240c62` (#1324's counters moved out of the runtime's hot part,
+  #1326's `@byte` without zero fill and in raw blocks, #1328's heap work) left every figure here
+  unchanged: the state accounting means the same, and these programs pass no large `@byte`.
 - A runtime-scoped memory budget (`MemoryScope::Runtime`, embedders) counts live pictures on the
   0.7.4 host; the `okkama` and `blade` CLIs have only the process budget above. Not tested here.
 
@@ -420,6 +426,14 @@ require the stop to take under a third of it and under 750 ms, so a native loop 
 request fails them (it settled after 384 ms and 354 ms with the band check disabled). The host
 discards the result of a cancelled call (#1257, #1290); every call here is a pure function of its
 inputs, so nothing is lost and nothing is left half-done.
+
+`Within` and `Before` (tested in `tests/tasks.ok`, on Okkama 0.7.3 and on the 0.7.4 candidate,
+whose wrappers let an origin that finished after the deadline's decision win, #1335): with a limit
+the work meets they give its value; `Before` with a 5 ms deadline stops a resize after about 11 ms
+with `TimedOut`; `Within` 5 ms around a 6000 × 4000 PNG decode (about 120 ms, not cancellable
+inside) settles when the decode stage ends, also with `TimedOut`: the native job saw the request
+too late to stop, the host discards its result, and the origin ends cancelled rather than with a
+late value. A picture used by a stopped call stays usable.
 
 ### Resizing library
 
