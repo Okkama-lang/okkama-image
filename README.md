@@ -18,8 +18,8 @@ license is granted. Do not add one without his decision.
 
 | Component | Version | Notes |
 |---|---|---|
-| Okkama / Blade | 0.7.2 (released archives, sha256 checked) | `blade build/run` with `[native]`, `okkama run --ext` |
-| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, with the cancellation flag of Okkama #1257 | **not published yet**, see [Install](#install) |
+| Okkama / Blade | 0.7.3 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
+| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, as in the SDK 0.7.4 candidate (Okkama `release/074` at `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
 | Rust | 1.97 or later (edition 2024) | builds the extension through Blade; no C toolchain, no system libraries |
 | `image` | 0.25.10 (pinned; MIT or Apache-2.0) | PNG decoding (`png` underneath), the JPEG encoder |
 | `zune-jpeg` | 0.5.15 (pinned; MIT, Apache-2.0 or Zlib) | JPEG decoding, strict mode, SIMD |
@@ -28,8 +28,8 @@ license is granted. Do not add one without his decision.
 
 | Platform | Okkama side (check, module tests, Blade sync) | Rust core (codec, hostile-input, memory tests) | Extension, `blade build/run`, Okkama suites |
 |---|---|---|---|
-| macOS arm64 | verified locally | verified locally | verified locally |
-| Linux x86_64 | CI | CI | **blocked in CI** by the unpublished SDK (see [CI](#ci)) |
+| macOS arm64 | verified locally, CI | verified locally, CI | verified locally (clean consumer, `env -i`), CI |
+| Linux x86_64 | CI | CI | CI, natively on an x86_64 runner with the packed SDK candidate (see [CI](#ci)) |
 
 ## Install
 
@@ -48,18 +48,43 @@ allow = ["image"]
 `cargo build --release --locked` (a Rust toolchain is required) and `blade run` loads it.
 
 **Until the SDK is published.** `native/Cargo.toml` asks for `okkama-ext = "0.1.0"` as it will be on
-crates.io. Point Cargo at an SDK copy in your project's `.cargo/config.toml` (outside this
-repository; nothing here refers to a local path):
+crates.io, with no `path`, `git` or `[patch]`, and `native/Cargo.lock` records the three SDK crates as
+crates.io packages without a checksum, so any packed SDK 0.1.0 fits. This repository ships no SDK
+code. Cargo finds the SDK through source replacement:
 
-```toml
-[patch.crates-io]
-okkama-ext = { path = "/path/to/okkama/okkama-rs/crates/okkama-ext" }
-```
+1. In a git checkout of `Okkama-lang/okkama` with the SDK revision at `HEAD` (shallow and sparse is
+   enough: `okkama-rs/` and `tools/sdk/`), run `scripts/sdk-candidate.sh /PATH/TO/okkama /PATH/TO/sdk`.
+   It packs `okkama-ext-abi`, `okkama-ext-macros` and `okkama-ext` with the packaging stage of
+   Okkama's own `tools/sdk/check.py` (`git archive` of the commit, `publish = false` lifted in that
+   throwaway copy, `cargo package` with verification), so the `.crate` files are byte for byte the
+   ones a release would publish, and prints their sha256 (extra `NAME-VERSION.crate=SHA256`
+   arguments must match). It writes `/PATH/TO/sdk/crates`, a Cargo directory source with the packed
+   SDK and every crates.io package of `native/Cargo.lock` (downloaded and checked against the lock's
+   checksums), and `/PATH/TO/sdk/config.toml`.
+2. Put that `config.toml` where Cargo reads it for the project's build: the project's
+   `.cargo/config.toml` (keep it out of version control) or `$CARGO_HOME/config.toml`. It reads:
 
-The SDK must have the `cancel: &Cancel` parameter of `#[native(blocking)]` (Okkama #1257). A copy
-of the three SDK crates taken out of the Okkama workspace needs their `*.workspace = true` fields
-(edition, rust-version, license) written out, as `cargo package` would do. Once the SDK resolves
-from crates.io, `native/Cargo.lock` must be refreshed once.
+   ```toml
+   [source.crates-io]
+   replace-with = "okkama-sdk-candidate"
+
+   [source.okkama-sdk-candidate]
+   directory = "/PATH/TO/sdk/crates"
+   ```
+
+For the SDK 0.7.4 candidate (`9b0bcf240c627178a4bf8d73dddc51ddbcb3778c`) the packed crates are:
+
+| Crate | sha256 |
+|---|---|
+| `okkama-ext-0.1.0.crate` | `9e49cb9811a5aaa7b0c90f9327e1a89a329f5f5eee8a140f9456833c62abdd5e` |
+| `okkama-ext-abi-0.1.0.crate` | `a5fb8bc8f2e295e4bb9d3f6795da7155efbf4d2ed528c8ee33ecd0e2b0fd3695` |
+| `okkama-ext-macros-0.1.0.crate` | `e65445c9c1783f88dd60447ab2a0a6ded6cd943ba7e922a129d6b41ec8262970` |
+
+Once the SDK is on crates.io the replacement goes away and the lock gets the published checksums
+(`cargo update -p okkama-ext -p okkama-ext-abi -p okkama-ext-macros` in `native/`).
+
+`scripts/okkama-tests.sh` does all of this for an independent project in an empty environment
+(`env -i`, its own empty `HOME` and `CARGO_HOME`), from a copy of this repository.
 
 ## Quickstart
 
@@ -284,26 +309,73 @@ writes 1.58 × the colour bytes), which never grows: an encoder that would write
 512 MiB (a progressive one needs about 430 MiB); a 50-megapixel RGBA picture cannot be encoded to
 JPEG within 512 MiB (it needs about 585) and is refused with `too_large` up front.
 
+### Native memory the host sees
+
+A `Picture` is a native state that owns its pixels. It declares their allocation to the host
+(`#[state(shared, bytes = held)]`, Okkama #1301, SDK 0.7.4): the state's `bytes` in ABI 1's
+`state_new` are the box plus the pixel buffer's capacity (`Picture.memory()`; the core tests check
+that every way of making a picture allocates exactly its pixels). The host reads it once, when the
+state is made; a picture never grows, so that figure stays true. What this changes:
+
+- `okkama run --max-memory` checks a state's declared bytes when it is made, although the pixels
+  live in the extension's own allocations, which the process budget does not otherwise see.
+  `tests/memory/declared.ok` makes a 6000 × 6000 RGB picture (108 MB): under `--max-memory 64M` the
+  run stops with `Execution budget exhausted: memory`; without the declaration it ran to its end.
+- The collector counts the pixels. Pictures are released deterministically by `Picture`'s
+  `destroy`, so this matters for states that reach the collector some other way. Measured on macOS
+  arm64 with 60 native 2000 × 2000 RGB pictures (12 MB each) dropped without release, through the
+  raw `image/native` exports:
+
+| Host | Declared bytes | Collections | Max RSS |
+|---|---|---|---|
+| 0.7.3 (release) | none (SDK before #1301) | — | 702 MiB |
+| 0.7.3 (release) | pixels | — | 37 MiB |
+| 0.7.4 candidate, built from `9b0bcf240c62` | none | 1 | 702 MiB |
+| 0.7.4 candidate, built from `9b0bcf240c62` | pixels | 61 | 37 MiB |
+
+  With one live 6000 × 6000 picture (108 MB) beside them, the 0.7.4 candidate keeps counting the
+  live picture's bytes after each collection (#1324), so the next collection waits for about as
+  much again: 8 collections, max RSS 243 MiB. Released 0.7.3 counts declared bytes only until the
+  next collection, so it collects after every picture: max RSS 140 MiB. Without declared bytes both
+  reach 805 MiB. (Collections from `OKKAMA_DEV=gc`, which released 0.7.3 does not report.)
+- A runtime-scoped memory budget (`MemoryScope::Runtime`, embedders) counts live pictures on the
+  0.7.4 host; the `okkama` and `blade` CLIs have only the process budget above. Not tested here.
+
+The host stops counting a picture when it is released, even while a running job still holds it
+(the job's `Arc`); the memory is freed when that job ends.
+
 ### Copies
 
-No zero-copy path is claimed. What crosses the ABI and where it is copied:
+No zero-copy path is claimed. In ABI 1 `@byte` crosses the boundary by copy, on the VM thread
+(Okkama `docs/extensions.md`, "`@byte` crosses the boundary by copy", #1300): it has no byte view
+that outlives a callback and no constructor that adopts an extension's buffer, so an async export
+copies each `@byte` argument into its job in `prepare` and each `@byte` result into an Okkama array
+in `complete`, while no other task runs. Where that happens here:
 
 | Data | Copies | Thread |
 |---|---|---|
-| `@byte` input to `info`, `picture`, `thumbnail`, `Pixels.picture` | 1 by the SDK into the job (`to_vec` in prepare), plus 1 by the host when the array is not a flat byte array or with `OKKAMA_EXT_CHECK=1` | VM thread |
+| `@byte` input to `info`, `picture`, `thumbnail` (encoded bytes) and `Pixels.picture` (raw pixels) | 1 by the SDK into the job, in `prepare`; 1 more by the host when the array is not a flat byte array (built element by element) or with `OKKAMA_EXT_CHECK=1` | VM thread |
+| the five `@int` limits, sizes and codes | copied the same way; a few bytes | VM thread |
+| raw pixels of `Pixels.picture` inside the job | none: the job's buffer becomes the picture's pixels (moved, not copied) | blocking pool |
 | JPEG input inside the job | none: zune-jpeg reads the job's buffer (the `image` crate's JPEG wrapper would copy it once more) | blocking pool |
 | PNG input inside the job | none (read through a cursor) | blocking pool |
-| decoded pixels | stay in the native `Picture` state; they cross the ABI only through `pixels()` | — |
+| decoded pixels | stay in the native `Picture` state; thumbnails, resizing and encoding read them there | — |
 | 16-bit PNG, a rotating orientation | one more pixel buffer while converting or rotating | blocking pool |
-| encoded output | written once into the reserved buffer, then 1 copy by the host into an Okkama array (`bytes_new` in complete) | VM thread |
-| `pixels()` | 1 copy out of the state, 1 by the host | pool, then VM thread |
+| resized pixels | written by the resizer, band by band, straight into the new picture's buffer; with alpha (except `nearest`), one premultiplied copy of the source first | blocking pool |
+| encoded output (`png`, `jpeg`, `EncodedImage.thumbnail`) | written once into a buffer reserved at the worst-case bound, then 1 copy by the host into an Okkama array, in `complete` | pool, then VM thread |
+| `pixels()` | 1 copy out of the state into the job's result, then 1 by the host into an Okkama array | pool, then VM thread |
 
-Measured from Okkama (`tests/tasks.ok`, a ticker task waking every millisecond): passing 48 MiB to
-`info()` holds the VM thread about 3 ms, receiving the 68 MiB of `pixels()` of a 6000 × 4000 RGB
-picture about 5–6 ms; during a 160 ms thumbnail of a 2 MiB PNG the ticker's longest gap stays at
-2–3 ms. Filed as Okkama #1300 (ABI 1 has no retained byte view and no adopting result
-constructor). `EncodedImage.thumbnail()` exists so that a thumbnail service moves only the input
-and the small result across the boundary.
+So the copies on the VM thread are exactly the `@byte` arguments and results. The SDK documents
+about 0.025 ms per MiB on an Apple M2 Max when the memory is warm and up to 0.09 ms per MiB when it is
+fresh. Measured here from Okkama (`tests/tasks.ok`, a ticker task waking every millisecond; macOS
+arm64, released 0.7.3, SDK 0.7.4 candidate): passing 48 MiB to `info()` holds the VM thread about
+2–3 ms (with `OKKAMA_EXT_CHECK=1`, which copies once more and checks, about 22 ms), receiving the
+68 MiB of `pixels()` of a 6000 × 4000 RGB picture about 5–6 ms; during a 156 ms thumbnail of a
+2 MiB PNG the ticker's longest gap stays at 3 ms. Following the SDK's advice for large data, the
+pixels stay native (`Picture`), and `EncodedImage.thumbnail()` decodes, resizes and encodes in one
+job, so a thumbnail service moves only the input and the small result across the boundary. A byte
+view kept for a job is an open design question in Okkama (#1321); this package would drop its input
+copy if one came.
 
 ### Concurrency and cancellation
 
@@ -370,10 +442,17 @@ cargo test --locked --manifest-path core/Cargo.toml --test memory -- --test-thre
 # Timings and the resizer comparison (release build, not part of CI)
 cargo test --release --manifest-path core/Cargo.toml --test timing -- --ignored --nocapture --test-threads=1
 
-# End to end: a clean Blade project with this repository copied as pkg/image;
-# blade sync, blade build, blade run (quickstart, output compared), then the
-# suites tests/codec.ok, errors.ok and tasks.ok through the extension.
-OKKAMA_EXT_SDK=/path/to/okkama-ext scripts/okkama-tests.sh
+# Pack the SDK (once per SDK revision; see Install)
+scripts/sdk-candidate.sh /path/to/okkama /path/to/sdk
+
+# End to end in an empty environment (env -i, empty HOME and CARGO_HOME): blade new,
+# a copy of this repository as a path dependency, blade sync, blade build (cargo
+# build --release --locked), blade run of the quickstart (output compared),
+# blade run --no-native (must refuse), the library's exports against
+# src/native.ok, the suites tests/codec.ok, errors.ok and tasks.ok through the
+# extension (plainly and with OKKAMA_EXT_CHECK=1), and tests/memory/declared.ok
+# with and without --max-memory 64M.
+OKKAMA_SDK_CANDIDATE=/path/to/sdk scripts/okkama-tests.sh
 ```
 
 Every test image is generated by the tests (gradients, noise, hand-made headers and chunks); the
@@ -391,32 +470,41 @@ decode and 4089 are refused, all with classified errors and none beyond the limi
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml), on pushes and pull requests, read-only
 token, no secrets ([runs](https://github.com/Okkama-lang/okkama-image/actions/workflows/ci.yml)):
 
-- **okkama** (Ubuntu 24.04, x86_64): installs released Okkama 0.7.2 (checksum verified) and runs
-  `scripts/check.sh`.
-- **core** (Ubuntu 24.04, x86_64, and macOS arm64): `rustfmt --check` (core and native glue),
+- **okkama** (Ubuntu 24.04, x86_64): installs released Okkama 0.7.3 (sha256 checked against the
+  release and pinned) and runs `scripts/check.sh`.
+- **core** (Ubuntu 24.04 x86_64 and macOS 15 arm64): `rustfmt --check` (core and native glue),
   clippy `-D warnings`, `--locked` build, codec, hostile-input and memory tests.
-- **extension**: builds the native extension, then `blade build`/`blade run` and the Okkama suites
-  in a clean project. **Blocked** by Okkama #1238: it needs `okkama-ext`, which is neither published
-  nor vendored here, so the job fails with that reason (never green) until the SDK is reachable
-  (repository variable `OKKAMA_EXT_SDK` = `git=URL,rev=REV`).
+- **sdk**: picks where the SDK comes from: the commit in `OKKAMA_SDK_COMMIT` (or the `sdk_candidate`
+  input of a manual run), else crates.io once `okkama-ext` 0.1.0 is published there.
+- **extension** (natively on Ubuntu 24.04 x86_64 and macOS 15 arm64, no emulation): checks out the
+  public Okkama at that commit (sparse: `okkama-rs/`, `tools/sdk/`), packs the SDK with
+  `scripts/sdk-candidate.sh` and requires each `.crate` to have the sha256 pinned in
+  `OKKAMA_SDK_CRATE_SHA256` (the values above), then runs `scripts/okkama-tests.sh`: the clean
+  consumer in an empty environment, the quickstart through `blade build`/`blade run`,
+  `--no-native`, `ext declare`, the suites plain and with `OKKAMA_EXT_CHECK=1`, and the declared
+  pixel memory. Without a candidate and without a published SDK the job fails with BLOCKED, never
+  green.
 
 ## Findings
 
-Found while building this package (released Okkama 0.7.2, SDK `fix/1257-blocking-cancel`):
+Found while building this package (released Okkama 0.7.2 and 0.7.3; SDK `fix/1257-blocking-cancel`,
+then the SDK 0.7.4 candidate):
 
 - [#1300](https://github.com/Okkama-lang/okkama/issues/1300) (SDK/ABI): `@byte` arguments and
-  results of blocking natives are copied on the VM thread, about 0.07 ms per MiB each way.
-- [#1301](https://github.com/Okkama-lang/okkama/issues/1301) (SDK): a `#[state]` reports only the
-  size of its box as collector pressure, so a decoded picture's pixels are invisible to the
-  collector. The wrapper releases pictures deterministically (`destroy`), which keeps it from
-  mattering here.
-- [#1257](https://github.com/Okkama-lang/okkama/issues/1257) (SDK, known): used; cancellation works as
-  documented. [#1289](https://github.com/Okkama-lang/okkama/issues/1289) (poll-only cancellation)
-  is why decoding and JPEG encoding cannot stop mid-stage: the codecs offer nothing to poll from.
-- [#1290](https://github.com/Okkama-lang/okkama/issues/1290) (SDK, known): results discarded after a
-  cancellation; harmless here, every call is pure.
-- [#1238](https://github.com/Okkama-lang/okkama/issues/1238) (SDK, known): unpublished, so the
-  extension job of CI is blocked.
+  results of blocking natives are copied on the VM thread. Now documented by the SDK (see
+  [Copies](#copies)); ABI 1 stays as it is, a byte view kept for a job is open (#1321).
+- [#1301](https://github.com/Okkama-lang/okkama/issues/1301) (SDK): a `#[state]` reported only the
+  size of its box. SDK 0.7.4 has `#[state(bytes = method)]`; `Picture` uses it (see
+  [Native memory the host sees](#native-memory-the-host-sees)), and the 0.7.4 host keeps live
+  states' bytes counted across collections (#1324).
+- [#1257](https://github.com/Okkama-lang/okkama/issues/1257) (SDK): used; cancellation works as
+  documented. [#1289](https://github.com/Okkama-lang/okkama/issues/1289) (poll-only cancellation;
+  SDK 0.7.4 adds a watcher) does not help decoding and JPEG encoding, which cannot stop mid-stage
+  because the codecs offer nothing to poll from or interrupt.
+- [#1290](https://github.com/Okkama-lang/okkama/issues/1290) (SDK): results discarded after a
+  cancellation; harmless here, every call is pure, so `Taken` is not needed.
+- [#1238](https://github.com/Okkama-lang/okkama/issues/1238) (SDK): not on crates.io yet; CI packs
+  the candidate from the public Okkama repository instead.
 
 ## Layout
 
@@ -428,15 +516,20 @@ native/               the cdylib: SDK glue over core
 core/                 decoding, orientation, resizing, encoding, limits and budgets; no SDK code
 core/tests/           codec.rs, hostile.rs, memory.rs (counting allocator), timing.rs (ignored)
 tests/*.ok            Okkama suites through the extension: codec, errors, tasks
+tests/memory/         declared.ok: a program run with and without --max-memory (declared pixel memory)
 examples/quickstart.* the README quickstart and its output
-scripts/              check.sh, okkama-tests.sh, install-okkama.sh
+scripts/              check.sh, okkama-tests.sh (clean consumer), install-okkama.sh,
+                      sdk-candidate.sh and sdk-directory.py (the packed SDK as a Cargo source)
 ```
 
 ## Platforms
 
-- **macOS arm64**: verified locally end to end with the released 0.7.2 archive (sha256 checked):
-  core codec, hostile-input and memory tests; `scripts/check.sh`; `scripts/okkama-tests.sh` (clean
-  project, `blade sync`, `blade build`, `blade run` of the quickstart with identical output, the
-  three Okkama suites), and the codec and error suites again with `OKKAMA_EXT_CHECK=1`.
-- **Linux x86_64**: the Okkama checks and the Rust core run in CI on Ubuntu 24.04. The extension
-  has not run on Linux: the CI job is blocked as described above.
+- **macOS arm64**: verified locally end to end with the released 0.7.3 archive (sha256 checked)
+  and the SDK 0.7.4 candidate packed by `scripts/sdk-candidate.sh`: core codec, hostile-input and
+  memory tests; `scripts/check.sh`; `scripts/okkama-tests.sh` (clean consumer under `env -i`,
+  quickstart output identical, `--no-native` refused, exports as declared, the three suites plain
+  and with `OKKAMA_EXT_CHECK=1`, declared pixel memory). The state-memory measurements above also
+  ran on a host built from the 0.7.4 candidate. In CI as well.
+- **Linux x86_64**: in CI, natively on a GitHub-hosted x86_64 runner, all jobs including the
+  extension with the packed SDK candidate.
+- Extensions load on Unix only (ABI 1); there is no Windows build.
