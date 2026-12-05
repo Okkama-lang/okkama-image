@@ -19,7 +19,7 @@ license is granted. Do not add one without his decision.
 | Component | Version | Notes |
 |---|---|---|
 | Okkama / Blade | 0.7.3 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
-| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, as in the SDK 0.7.4 candidate (Okkama `release/074` at `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
+| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, as in the SDK 0.7.4 candidate (Okkama `release/074` at `183536218c49`, crates with LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
 | Rust | 1.97 or later (edition 2024) | builds the extension through Blade; no C toolchain, no system libraries |
 | `image` | 0.25.10 (pinned; MIT or Apache-2.0) | PNG decoding (`png` underneath), the JPEG encoder |
 | `zune-jpeg` | 0.5.15 (pinned; MIT, Apache-2.0 or Zlib) | JPEG decoding, strict mode, SIMD |
@@ -72,13 +72,20 @@ code. Cargo finds the SDK through source replacement:
    directory = "/PATH/TO/sdk/crates"
    ```
 
-For the SDK 0.7.4 candidate (`9b0bcf240c627178a4bf8d73dddc51ddbcb3778c`) the packed crates are:
+For the SDK 0.7.4 candidate (`183536218c4974dbe638a881cd6d367ef29e029f`) the packed crates are as
+below; each carries the project's LICENSE (Okkama #1238). CI requires these bytes.
 
 | Crate | sha256 |
 |---|---|
-| `okkama-ext-0.1.0.crate` | `9e49cb9811a5aaa7b0c90f9327e1a89a329f5f5eee8a140f9456833c62abdd5e` |
-| `okkama-ext-abi-0.1.0.crate` | `a5fb8bc8f2e295e4bb9d3f6795da7155efbf4d2ed528c8ee33ecd0e2b0fd3695` |
-| `okkama-ext-macros-0.1.0.crate` | `e65445c9c1783f88dd60447ab2a0a6ded6cd943ba7e922a129d6b41ec8262970` |
+| `okkama-ext-0.1.0.crate` | `be7ae499fa33d0f86a050ad5617bd84e6b1868ef93a1817e1c9d1b85d4a39211` |
+| `okkama-ext-abi-0.1.0.crate` | `514da5d29c86586aa61706bfe736e4fcc135dc39fb5e3d5f6d82501f8a8e3554` |
+| `okkama-ext-macros-0.1.0.crate` | `50951a7998385bfa24c90fdb6b473339191c8af81a6381095d5aa902a7404699` |
+
+**Candidate run** (not a release check): on that commit, released Okkama 0.7.3 and Rust 1.97.1,
+the clean consumer, the suites and `declared.ok` (each plain and with `OKKAMA_EXT_CHECK=1`) passed
+locally on macOS arm64 and in CI on Linux x86_64 and macOS arm64
+([run 47501128905](https://github.com/Okkama-lang/okkama-image/actions/runs/47501128905)). Inputs,
+sha256 and results: [docs/verification.md](docs/verification.md).
 
 Once the SDK is on crates.io the replacement goes away and the lock gets the published checksums
 (`cargo update -p okkama-ext -p okkama-ext-abi -p okkama-ext-macros` in `native/`).
@@ -523,6 +530,7 @@ core/tests/           codec.rs, hostile.rs, memory.rs (counting allocator), timi
 tests/*.ok            Okkama suites through the extension: codec, errors, tasks
 tests/memory/         declared.ok: a program run with and without --max-memory (declared pixel memory)
 examples/quickstart.* the README quickstart and its output
+docs/verification.md  what was run on which inputs, with results (acceptance and candidate runs)
 scripts/              check.sh, okkama-tests.sh (clean consumer), install-okkama.sh,
                       sdk-candidate.sh and sdk-directory.py (the packed SDK as a Cargo source)
 ```
@@ -536,6 +544,7 @@ scripts/              check.sh, okkama-tests.sh (clean consumer), install-okkama
   and with `OKKAMA_EXT_CHECK=1`, declared pixel memory). The state-memory measurements above also
   ran on a host built from the 0.7.4 candidate. In CI as well.
 - **Linux x86_64**: in CI, natively on a GitHub-hosted x86_64 runner, all jobs including the
-  extension with the packed SDK candidate (crate sha256 as pinned); first green run
-  [47497061367](https://github.com/Okkama-lang/okkama-image/actions/runs/47497061367).
+  extension with the packed SDK candidate (crate sha256 as pinned); acceptance run on
+  `9b0bcf240c62` [47497425233](https://github.com/Okkama-lang/okkama-image/actions/runs/47497425233),
+  candidate run on `183536218c49` [47501128905](https://github.com/Okkama-lang/okkama-image/actions/runs/47501128905).
 - Extensions load on Unix only (ABI 1); there is no Windows build.
