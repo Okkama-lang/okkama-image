@@ -12,9 +12,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The Rust SDK as it will be published (Okkama #1238; SDK 0.1.0, ABI 1, with
-# the cancellation flag of #1257). It is not on crates.io yet: until it is, the
-# consumer points Cargo at an SDK copy with [patch.crates-io] in a
-# .cargo/config.toml (see README, "Install"). This repository ships no SDK code.
+# `Cancel` (#1257) and `#[state(bytes = ...)]` (#1301), as in the 0.7.4
+# candidate). It is not on crates.io yet: until it is, the consumer replaces
+# crates.io with a directory holding the SDK crates packed by Okkama's
+# tools/sdk/check.py (scripts/sdk-candidate.sh; README, "Install"). No path,
+# git or [patch]; this repository ships no SDK code.
 okkama-ext = "0.1.0"
 okkama-image-core = { path = "../core" }
 
