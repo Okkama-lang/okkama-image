@@ -18,7 +18,7 @@ License: MIT OR Apache-2.0, at your option; see [License](#license).
 | Component | Version | Notes |
 |---|---|---|
 | Okkama / Blade | 0.7.3 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
-| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, MIT OR Apache-2.0 (each crate with LICENSE-MIT and LICENSE-APACHE), pinned at Okkama `c3d053465` on `release/074`, not public yet; earlier runs on `183536218c49` (crates with the GPL LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
+| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, MIT OR Apache-2.0 (each crate with LICENSE-MIT and LICENSE-APACHE), pinned at Okkama `31325422a` (PR #1342 into `release/074`); earlier runs on `183536218c49` (crates with the GPL LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
 | Rust | 1.97 or later (edition 2024) | builds the extension through Blade; no C toolchain, no system libraries |
 | `image` | 0.25.10 (pinned; MIT or Apache-2.0) | PNG decoding (`png` underneath), the JPEG encoder |
 | `zune-jpeg` | 0.5.15 (pinned; MIT, Apache-2.0 or Zlib) | JPEG decoding, strict mode, SIMD |
@@ -71,10 +71,9 @@ code. Cargo finds the SDK through source replacement:
    directory = "/PATH/TO/sdk/crates"
    ```
 
-For the pinned SDK candidate (`c3d053465a2b4a99349fcabccc0756607134c168`, the SDK under MIT OR
+For the pinned SDK candidate (`31325422a85c19e3d2826ee8d5cc3a91c2d05423`, the SDK under MIT OR
 Apache-2.0, Okkama #1238) the packed crates are as below; each carries LICENSE-MIT and
-LICENSE-APACHE. CI requires these bytes, together with that commit. The commit is not public yet,
-so CI cannot fetch it until it is.
+LICENSE-APACHE. CI requires these bytes, together with that commit (public, Okkama PR #1342).
 
 | Crate | sha256 |
 |---|---|
@@ -586,5 +585,5 @@ The native library is built from `native/` and `core/` together with the Rust cr
 `native/Cargo.lock` and the Okkama Rust SDK. Those keep their own licenses, and whoever
 distributes a built library has to follow them too. The SDK crates (`okkama-ext`,
 `okkama-ext-abi`, `okkama-ext-macros`) are MIT OR Apache-2.0 from the SDK revision this package
-pins (Okkama `c3d053465`, #1238) on; SDK revisions before it, such as 183536218, were
+pins (Okkama `31325422a`, #1238) on; SDK revisions before it, such as 183536218, were
 GPL-3.0-only.
