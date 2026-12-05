@@ -19,9 +19,18 @@
 use okkama_ext::{Cancel, Failure, Shared, extension, native, state};
 use okkama_image_core::{Compression, Error, Filter, Format, Layout, Limits, Picture};
 
-/// Decoded pixels and the limits they were made under.
-#[state(shared)]
+/// Decoded pixels and the limits they were made under. The pixels' allocation is declared to the
+/// host (`bytes = held`, Okkama #1301): while the state lives it counts toward the collector's
+/// threshold and a memory budget, not only the size of the state's box.
+#[state(shared, bytes = held)]
 pub struct Image(Picture);
+
+impl Image {
+    /// The bytes of pixels this state keeps; read once, on the VM thread, when the state is made.
+    fn held(&self) -> usize {
+        usize::try_from(self.0.memory()).unwrap_or(usize::MAX)
+    }
+}
 
 fn fail(error: Error) -> Failure {
     Failure::new(error.code(), error.message())

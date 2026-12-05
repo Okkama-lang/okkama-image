@@ -170,9 +170,10 @@ impl Picture {
         self.source
     }
 
-    /// Bytes of pixels held.
+    /// Bytes of pixel memory held: the allocation's capacity, not only the pixels in use. This is
+    /// what the native state declares to the host (`#[state(bytes = ...)]`, Okkama #1301).
     pub fn memory(&self) -> u64 {
-        self.pixels.len() as u64
+        self.pixels.capacity() as u64
     }
 
     /// The dimensions of a thumbnail that fits in `max_width` × `max_height`: the aspect ratio is

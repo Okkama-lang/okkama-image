@@ -13,7 +13,10 @@
 #     `blade run --no-native` must refuse;
 #  4. the library's exports (`okkama ext declare`) compared with src/native.ok;
 #  5. every tests/*.ok suite (codec, errors, tasks) with `okkama run -t --ext`
-#     on the library Blade built, plainly and with OKKAMA_EXT_CHECK=1.
+#     on the library Blade built, plainly and with OKKAMA_EXT_CHECK=1;
+#  6. tests/memory/declared.ok: a picture's pixels are declared to the host
+#     (#[state(bytes = held)], Okkama #1301), so `--max-memory 64M` stops the
+#     run that makes a 108 MB picture, which runs to its end without a budget.
 #
 # Needs okkama and blade (0.7.3) and cargo (Rust 1.97+) on PATH, rsync.
 #
@@ -74,6 +77,7 @@ for suite in "$here"/tests/*.ok; do
     # The suites import the package as its own root does; here it is pkg/.
     sed 's|import "src/image"|import "pkg/image/src/image"|' "$suite" > "tests/$(basename "$suite")"
 done
+sed 's|import "src/image"|import "pkg/image/src/image"|' "$here/tests/memory/declared.ok" > tests/declared.ok
 echo "== blade sync"
 clean blade sync
 for f in src/main.ok tests/*.ok; do
@@ -128,5 +132,18 @@ for check in 0 1; do
     done
 done
 
+# 6. The pixels' memory reaches the host's accounting.
+echo "== tests/memory/declared.ok without a budget, then with --max-memory 64M"
+clean okkama run --ext "$lib" tests/declared.ok | tee "$work/declared.out"
+[[ "$(cat "$work/declared.out")" == 6000x6000 ]] || status=1
+if clean okkama run --max-memory 64M --ext "$lib" tests/declared.ok > "$work/declared-budget.out" 2>&1; then
+    echo "a 108 MB picture under --max-memory 64M ran to its end: its pixels were not declared" >&2
+    status=1
+elif ! grep -q "Execution budget exhausted: memory" "$work/declared-budget.out"; then
+    cat "$work/declared-budget.out" >&2
+    status=1
+else
+    sed 's/^/    /' "$work/declared-budget.out"
+fi
 [[ $status == 0 ]] && echo "Okkama suites passed" || echo "OKKAMA SUITES FAILED" >&2
 exit $status

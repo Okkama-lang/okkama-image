@@ -379,3 +379,22 @@ fn encode_dispatches_on_format() {
     assert_eq!(Format::sniff(&png), Some(Format::Png));
     assert_eq!(Format::sniff(&jpeg), Some(Format::Jpeg));
 }
+
+#[test]
+fn memory_is_the_pixel_allocation_of_every_picture() {
+    // `memory()` is what the native state declares to the host (Okkama #1301): the pixels'
+    // allocation. Every way a picture is made holds exactly its pixels, nothing more.
+    let exact = |p: &Picture, what: &str| {
+        assert_eq!(p.memory(), budget::pixels(p.width(), p.height(), p.layout()), "{what}");
+        assert_eq!(p.memory(), p.pixels().len() as u64, "{what}");
+    };
+    let made = picture(300, 200, Layout::Rgba);
+    exact(&made, "from pixels");
+    exact(&decode(&png8(300, 200, Layout::Rgb, 2), &Limits::DEFAULT, true, &never).unwrap(), "PNG");
+    let wide = png(300, 200, Layout::Rgb, png::BitDepth::Sixteen, &pattern(600, 200, Layout::Rgb, 3), None);
+    exact(&decode(&wide, &Limits::DEFAULT, true, &never).unwrap(), "16-bit PNG");
+    let rotated = jpeg(300, 200, Layout::Rgb, true, true, Some(exif_orientation(6)));
+    exact(&decode(&rotated, &Limits::DEFAULT, true, &never).unwrap(), "progressive JPEG, EXIF 6");
+    exact(&made.thumbnail(64, 64, Filter::Lanczos3, &never).unwrap(), "thumbnail");
+    exact(&made.resize(500, 50, Filter::Bilinear, &never).unwrap(), "resize");
+}

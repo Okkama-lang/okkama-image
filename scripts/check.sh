@@ -18,10 +18,10 @@ status=0
 step() { echo "== $*"; }
 
 step "format"
-okkama fmt --check src/*.ok tests/*.ok examples/*.ok || status=1
+okkama fmt --check src/*.ok tests/*.ok tests/memory/*.ok examples/*.ok || status=1
 
 step "check and lint"
-for f in src/*.ok tests/*.ok; do
+for f in src/*.ok tests/*.ok tests/memory/*.ok; do
     okkama check "$f" || status=1
     okkama lint "$f" || status=1
 done

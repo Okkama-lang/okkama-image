@@ -1,0 +1,26 @@
+module memory/declared;
+
+import "src/image" take Pixels, Layout, Filter;
+import "io/stdout" take Stdout;
+
+// A program, not a suite: a 6000 x 6000 RGB picture (108 MB of pixels, held
+// natively) made from 2 x 2 pixels. Its native state declares those bytes to
+// the host (#[state(bytes = held)], Okkama #1301), so `okkama run
+// --max-memory 64M` stops when the state is made, although the pixels live in
+// the extension's own allocations, which the budget does not see; without a
+// budget it prints the size. scripts/okkama-tests.sh runs it both ways.
+
+// Prints the size of the large picture.
+async main() is int {
+    let seed = await Pixels(
+        width: 2,
+        height: 2,
+        layout: Layout.rgb,
+        bytes: (0..12).map() -> i {
+            byte(i * 20);
+        }
+    ).picture();
+    let large = await seed.resized(width: 6000, height: 6000, filter: Filter.nearest);
+    Stdout().writeln(large.width().string(), "x", large.height().string());
+    0;
+}
