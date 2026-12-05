@@ -371,7 +371,12 @@ fresh. Measured here from Okkama (`tests/tasks.ok`, a ticker task waking every m
 arm64, released 0.7.3, SDK 0.7.4 candidate): passing 48 MiB to `info()` holds the VM thread about
 2–3 ms (with `OKKAMA_EXT_CHECK=1`, which copies once more and checks, about 22 ms), receiving the
 68 MiB of `pixels()` of a 6000 × 4000 RGB picture about 5–6 ms; during a 156 ms thumbnail of a
-2 MiB PNG the ticker's longest gap stays at 3 ms. Following the SDK's advice for large data, the
+2 MiB PNG the ticker's longest gap stays at 3 ms. On a GitHub-hosted Ubuntu 24.04 x86_64 runner
+(CI, same tests) the copies cost far more than the SDK's orientation figures: 48 MiB to `info()`
+held the VM thread 30–40 ms (about 0.6–0.8 ms per MiB; glibc maps a block of that size fresh, so
+every page faults in) and 68 MiB of `pixels()` 13 ms, while the ticker's longest gap during a
+160 ms thumbnail stayed at 5 ms. Above a few MiB per call, expect the VM thread to stall for
+milliseconds to tens of milliseconds on such machines. Following the SDK's advice for large data, the
 pixels stay native (`Picture`), and `EncodedImage.thumbnail()` decodes, resizes and encodes in one
 job, so a thumbnail service moves only the input and the small result across the boundary. A byte
 view kept for a job is an open design question in Okkama (#1321); this package would drop its input
@@ -531,5 +536,6 @@ scripts/              check.sh, okkama-tests.sh (clean consumer), install-okkama
   and with `OKKAMA_EXT_CHECK=1`, declared pixel memory). The state-memory measurements above also
   ran on a host built from the 0.7.4 candidate. In CI as well.
 - **Linux x86_64**: in CI, natively on a GitHub-hosted x86_64 runner, all jobs including the
-  extension with the packed SDK candidate.
+  extension with the packed SDK candidate (crate sha256 as pinned); first green run
+  [47497061367](https://github.com/Okkama-lang/okkama-image/actions/runs/47497061367).
 - Extensions load on Unix only (ABI 1); there is no Windows build.
