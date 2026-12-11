@@ -1,0 +1,640 @@
+module image;
+
+import "native" as nat;
+
+// PNG and JPEG decoding, thumbnails and encoding for untrusted images, over
+// a Rust extension (image/native) built on maintained pure-Rust codecs.
+//
+//     let photo = EncodedImage(bytes: File(Path("photo.jpg")).binary().bytes());
+//     let info = await photo.info();
+//     let small = await photo.thumbnail(width: 320, height: 320);
+//     File(Path("photo-small.jpg")).binary().replace(small.bytes());
+//
+// Everything that grows with the image runs on Okkama's blocking pool, never
+// on the VM thread, so other tasks keep running meanwhile. Every such call
+// stops early when its task is cancelled (Within, Before, cancel()): between
+// stages, and every 64 rows while resizing or writing a PNG.
+//
+// Limits bound what one untrusted image may cost: the input size, the
+// dimensions and pixel count from the header, and the memory every stage
+// needs, all checked before the stage allocates anything. A header that
+// claims more than the limits allow is ImageError.too_large without a pixel
+// being decoded.
+//
+// Orientation: a JPEG's or PNG's EXIF orientation is applied when decoding
+// (apply_orientation: true, the default), so pictures and thumbnails come out
+// upright; info() reports it. Encoded output carries no metadata at all (no
+// EXIF, ICC profile or text): an orientation not applied is lost, and colours
+// are passed through as stored, without colour management.
+
+// 64 MiB: the default for Limits.max_input_bytes.
+const MAX_INPUT_BYTES = 67108864;
+
+// The default widest and tallest image.
+const MAX_SIDE = 16384;
+
+// 50 megapixels: the default for Limits.max_pixels.
+const MAX_PIXELS = 50000000;
+
+// 512 MiB: the default for Limits.max_memory.
+const MAX_MEMORY = 536870912;
+
+// The largest side any limit may allow (JPEG's maximum).
+const MAX_DIMENSION = 65535;
+
+// What went wrong. No case carries pixel data or input bytes.
+enum ImageError is Error = (
+    // A size, quality, layout, limit or pixel buffer out of range; nothing
+    // ran.
+    invalid_argument(message is string),
+    // Neither PNG nor JPEG, or a variant of them the codecs do not support
+    // (arithmetic-coded or lossless JPEG, for one).
+    unsupported_format(message is string),
+    // Damaged or truncated data.
+    malformed(message is string),
+    // The input, the dimensions, the pixel count or the memory a stage needs
+    // exceeds the limits.
+    too_large(message is string),
+    // The picture was released.
+    released,
+    // A native failure this version does not know.
+    failed(code is string, message is string)
+);
+
+// An encoded format.
+enum Format = (
+    // PNG: lossless, with alpha.
+    png,
+    // JPEG (baseline when written): lossy, no alpha.
+    jpeg
+);
+
+// How a picture's pixels are laid out: 8 bits per channel, channels
+// interleaved, rows top to bottom without padding.
+enum Layout = (
+    // One byte per pixel.
+    gray,
+    // Gray, then alpha.
+    gray_alpha,
+    // Red, green, blue.
+    rgb,
+    // Red, green, blue, alpha (not premultiplied).
+    rgba
+);
+
+// The EXIF orientation: what turns the stored pixels upright. The cases are
+// in the order of the EXIF values 1 to 8.
+enum Orientation = (
+    // 1: stored upright.
+    normal,
+    // 2: mirror left to right.
+    flip_horizontal,
+    // 3: rotate 180 degrees.
+    rotate_180,
+    // 4: mirror top to bottom.
+    flip_vertical,
+    // 5: rotate 90 degrees clockwise, then mirror left to right.
+    rotate_90_flip_horizontal,
+    // 6: rotate 90 degrees clockwise.
+    rotate_90,
+    // 7: rotate 270 degrees clockwise, then mirror left to right.
+    rotate_270_flip_horizontal,
+    // 8: rotate 270 degrees clockwise.
+    rotate_270
+);
+
+// The resampling filter of a resize. Alpha is premultiplied while resizing,
+// so transparent pixels do not darken their neighbours.
+enum Filter = (
+    // The nearest source pixel: fastest, blocky.
+    nearest,
+    // Area average: fast and good for large reductions.
+    box,
+    // Bilinear.
+    bilinear,
+    // Catmull-Rom cubic: sharp.
+    catmull_rom,
+    // Mitchell-Netravali cubic: softer, fewer halos.
+    mitchell,
+    // Lanczos with three lobes: the sharpest, and the default.
+    lanczos3
+);
+
+// PNG compression effort. best is far slower (about 90 times fast on a
+// 50-megapixel photo) for a few percent smaller files.
+enum Compression = (
+    // Quick, larger files; on noise-like images even larger than the pixels.
+    fast,
+    // The default.
+    balanced,
+    // The smallest files, slowly.
+    best
+);
+
+// Upper bounds for one untrusted image, checked before the work they bound.
+// The defaults admit an ordinary 50-megapixel photo.
+object Limits {
+    has max_input_bytes is int;
+    has max_width is int;
+    has max_height is int;
+    has max_pixels is int;
+    has max_memory is int;
+
+    // max_input_bytes bounds the encoded input; max_width, max_height (at
+    // most 65535) and max_pixels the images decoded or produced; max_memory
+    // the bytes of pixel and output buffers one call holds at once.
+    Limits(
+        max_input_bytes is int = MAX_INPUT_BYTES,
+        max_width is int = MAX_SIDE,
+        max_height is int = MAX_SIDE,
+        max_pixels is int = MAX_PIXELS,
+        max_memory is int = MAX_MEMORY
+    ) {
+        confirm max_input_bytes > 0 && max_pixels > 0 && max_memory > 0
+            else throw ImageError.invalid_argument("limits must be positive");
+        confirm max_width > 0
+            && max_width <= MAX_DIMENSION
+            && max_height > 0
+            && max_height <= MAX_DIMENSION
+            else throw ImageError.invalid_argument(
+                "max_width and max_height must be between 1 and 65535"
+            );
+        confirm max_input_bytes <= 9223372036854775807
+            && max_pixels <= 9223372036854775807
+            && max_memory <= 9223372036854775807
+            else throw ImageError.invalid_argument("limits must fit in 64 bits");
+        self.max_input_bytes = max_input_bytes;
+        self.max_width = max_width;
+        self.max_height = max_height;
+        self.max_pixels = max_pixels;
+        self.max_memory = max_memory;
+    }
+
+    // Bytes of encoded input accepted.
+    max_input_bytes() is int {
+        max_input_bytes;
+    }
+
+    // The widest image.
+    max_width() is int {
+        max_width;
+    }
+
+    // The tallest image.
+    max_height() is int {
+        max_height;
+    }
+
+    // The most pixels of one image.
+    max_pixels() is int {
+        max_pixels;
+    }
+
+    // The most bytes of buffers one call holds.
+    max_memory() is int {
+        max_memory;
+    }
+}
+
+// What a header says, before any pixel is decoded.
+object ImageInfo {
+    has format is Format;
+    has width is int;
+    has height is int;
+    has orientation is Orientation;
+    has layout is Layout;
+    has bit_depth is int;
+    has upright_width is int;
+    has upright_height is int;
+
+    // From the extension's answer; EncodedImage.info() makes it.
+    ImageInfo(answer is @int) {
+        format = Codes().format(answer[0]);
+        width = answer[1];
+        height = answer[2];
+        orientation = Codes().orientation(answer[3]);
+        layout = Codes().layout(answer[4]);
+        bit_depth = answer[5];
+        upright_width = answer[6];
+        upright_height = answer[7];
+    }
+
+    // PNG or JPEG.
+    format() is Format {
+        format;
+    }
+
+    // Stored width, before orientation.
+    width() is int {
+        width;
+    }
+
+    // Stored height, before orientation.
+    height() is int {
+        height;
+    }
+
+    // The EXIF orientation; normal when there is none.
+    orientation() is Orientation {
+        orientation;
+    }
+
+    // The layout decoding produces.
+    layout() is Layout {
+        layout;
+    }
+
+    // Bits per channel in the file (1, 2, 4, 8 or 16 for PNG, 8 for JPEG);
+    // decoding always produces 8.
+    bit_depth() is int {
+        bit_depth;
+    }
+
+    // Width once the orientation is applied.
+    upright_width() is int {
+        upright_width;
+    }
+
+    // Height once the orientation is applied.
+    upright_height() is int {
+        upright_height;
+    }
+}
+
+// Encoded PNG or JPEG bytes, from an untrusted source or from an encoder.
+// Nothing is decoded until info(), picture() or thumbnail() is awaited.
+object EncodedImage {
+    has bytes is @byte;
+    has limits is Limits;
+
+    // bytes under limits; more than limits.max_input_bytes() is too_large.
+    EncodedImage(bytes is @byte, limits is Limits = Limits()) {
+        confirm bytes.size() <= limits.max_input_bytes()
+            else throw ImageError.too_large(
+                "the input has " + bytes.size().string() +
+                    " bytes, more than max_input_bytes"
+            );
+        self.bytes = bytes;
+        self.limits = limits;
+    }
+
+    // The encoded bytes.
+    bytes() is @byte {
+        bytes;
+    }
+
+    // The limits it is decoded under.
+    limits() is Limits {
+        limits;
+    }
+
+    // The header: format, dimensions, orientation, layout. Decodes no pixel
+    // and does not check the dimensions against the limits, so it reports
+    // what an oversized image claims. unsupported_format, malformed.
+    async info() is ImageInfo {
+        let answer = try {
+            await nat.probe(bytes, Codes().limits(limits));
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        ImageInfo(answer: answer);
+    }
+
+    // The decoded picture, upright unless apply_orientation is false. A PNG
+    // with several frames gives its first. unsupported_format, malformed,
+    // too_large.
+    async picture(apply_orientation is bool = true) is Picture {
+        let state = try {
+            await nat.decode(bytes, Codes().limits(limits), apply_orientation);
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        Picture(state: state);
+    }
+
+    // A thumbnail that fits in width x height, encoded: decoding, orienting,
+    // resizing and encoding happen in one native job, and only the encoded
+    // thumbnail comes back. The aspect ratio is kept and an image that fits
+    // keeps its size. quality applies to JPEG (1 to 100), compression to
+    // PNG. JPEG has no alpha: an alpha channel is dropped.
+    async thumbnail(
+        width is int,
+        height is int,
+        format is Format = Format.jpeg,
+        quality is int = 85,
+        compression is Compression = Compression.balanced,
+        filter is Filter = Filter.lanczos3,
+        apply_orientation is bool = true
+    ) is EncodedImage {
+        let encoded = try {
+            await nat.thumbnail_bytes(
+                bytes,
+                Codes().limits(limits),
+                apply_orientation,
+                width,
+                height,
+                Codes().filter_code(filter),
+                Codes().format_code(format),
+                quality,
+                Codes().compression_code(compression)
+            );
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        EncodedImage(bytes: encoded, limits: limits);
+    }
+}
+
+// Raw 8-bit pixels to make a picture from: width x height x channels bytes,
+// rows top to bottom, no padding.
+object Pixels {
+    has width is int;
+    has height is int;
+    has layout is Layout;
+    has bytes is @byte;
+    has limits is Limits;
+
+    // The pixels; the picture made from them obeys limits.
+    Pixels(
+        width is int,
+        height is int,
+        layout is Layout,
+        bytes is @byte,
+        limits is Limits = Limits()
+    ) {
+        self.width = width;
+        self.height = height;
+        self.layout = layout;
+        self.bytes = bytes;
+        self.limits = limits;
+    }
+
+    // The picture. invalid_argument when the bytes do not match the
+    // dimensions, too_large over the limits.
+    async picture() is Picture {
+        let state = try {
+            await nat.from_pixels(
+                width,
+                height,
+                Codes().layout_code(layout),
+                bytes,
+                Codes().limits(limits)
+            );
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        Picture(state: state);
+    }
+}
+
+// Decoded pixels, held natively; released at the end of its scope. Every
+// picture made from it (thumbnails, resized copies) obeys the same limits.
+object Picture {
+    has state is nat.Image;
+    has width is int;
+    has height is int;
+    has layout is Layout;
+    has source is Maybe<Format>;
+
+    // Adopts a native picture; EncodedImage.picture(), Pixels.picture() and
+    // the resizing actions make it.
+    Picture(state is nat.Image) {
+        self.state = state;
+        let shape = nat.shape(state);
+        width = shape[0];
+        height = shape[1];
+        layout = Codes().layout(shape[2]);
+        source = if shape[3] < 0: Maybe<Format>.none else: Maybe.some(Codes().format(shape[3]));
+    }
+
+    destroy {
+        nat.release(state);
+    }
+
+    // Width in pixels.
+    width() is int {
+        width;
+    }
+
+    // Height in pixels.
+    height() is int {
+        height;
+    }
+
+    // The pixel layout.
+    layout() is Layout {
+        layout;
+    }
+
+    // The format it was decoded from; none when made from pixels or resized.
+    source() is Maybe<Format> {
+        source;
+    }
+
+    // A copy of the pixels: width x height x channels bytes.
+    async pixels() is @byte {
+        try {
+            await nat.pixels(state);
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        }
+    }
+
+    // A copy that fits in width x height: the aspect ratio is kept (each
+    // side rounded, at least 1) and a picture that already fits keeps its
+    // size.
+    async thumbnail(width is int, height is int, filter is Filter = Filter.lanczos3) is Picture {
+        let made = try {
+            await nat.thumbnail(state, width, height, Codes().filter_code(filter));
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        Picture(state: made);
+    }
+
+    // A copy of exactly width x height; the aspect ratio may change.
+    async resized(width is int, height is int, filter is Filter = Filter.lanczos3) is Picture {
+        let made = try {
+            await nat.resize(state, width, height, Codes().filter_code(filter));
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        Picture(state: made);
+    }
+
+    // PNG bytes in the picture's layout, no metadata.
+    async png(compression is Compression = Compression.balanced) is EncodedImage {
+        let encoded = try {
+            await nat.png(state, Codes().compression_code(compression));
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        EncodedImage(bytes: encoded, limits: self.limits());
+    }
+
+    // Baseline JPEG bytes at quality 1 to 100, no metadata. JPEG has no
+    // alpha: an alpha channel is dropped, the colour kept as it is.
+    async jpeg(quality is int = 85) is EncodedImage {
+        let encoded = try {
+            await nat.jpeg(state, quality);
+        }
+        catch failure is NativeFailure {
+            throw ImageFailure(failure: failure).error();
+        };
+        EncodedImage(bytes: encoded, limits: self.limits());
+    }
+
+    // The limits it obeys.
+    limits() is Limits {
+        let l = nat.limits_of(state);
+        Limits(
+            max_input_bytes: l[0],
+            max_width: l[1],
+            max_height: l[2],
+            max_pixels: l[3],
+            max_memory: l[4]
+        );
+    }
+}
+
+// The extension's numbers for the enums above.
+hidden object Codes {
+    Codes() {}
+
+    limits(limits is Limits) is @int {
+        [
+            limits.max_input_bytes(),
+            limits.max_width(),
+            limits.max_height(),
+            limits.max_pixels(),
+            limits.max_memory()
+        ];
+    }
+
+    format(code is int) is Format {
+        if code == 0: Format.png else: Format.jpeg;
+    }
+
+    format_code(format is Format) is int {
+        match format {
+            case Format.png: 0;
+            case Format.jpeg: 1;
+        }
+    }
+
+    layout(code is int) is Layout {
+        match code {
+            case 0: Layout.gray;
+            case 1: Layout.gray_alpha;
+            case 2: Layout.rgb;
+            case _: Layout.rgba;
+        }
+    }
+
+    layout_code(layout is Layout) is int {
+        match layout {
+            case Layout.gray: 0;
+            case Layout.gray_alpha: 1;
+            case Layout.rgb: 2;
+            case Layout.rgba: 3;
+        }
+    }
+
+    orientation(exif is int) is Orientation {
+        match exif {
+            case 2: Orientation.flip_horizontal;
+            case 3: Orientation.rotate_180;
+            case 4: Orientation.flip_vertical;
+            case 5: Orientation.rotate_90_flip_horizontal;
+            case 6: Orientation.rotate_90;
+            case 7: Orientation.rotate_270_flip_horizontal;
+            case 8: Orientation.rotate_270;
+            case _: Orientation.normal;
+        }
+    }
+
+    filter_code(filter is Filter) is int {
+        match filter {
+            case Filter.nearest: 0;
+            case Filter.box: 1;
+            case Filter.bilinear: 2;
+            case Filter.catmull_rom: 3;
+            case Filter.mitchell: 4;
+            case Filter.lanczos3: 5;
+        }
+    }
+
+    compression_code(compression is Compression) is int {
+        match compression {
+            case Compression.fast: 0;
+            case Compression.balanced: 1;
+            case Compression.best: 2;
+        }
+    }
+}
+
+// A native failure as an ImageError.
+hidden object ImageFailure {
+    has failure is NativeFailure;
+
+    ImageFailure(:failure);
+
+    error() is ImageError {
+        let message = failure.message();
+        match failure.code() {
+            case "invalid_argument", "out_of_range": ImageError.invalid_argument(message);
+            case "unsupported_format": ImageError.unsupported_format(message);
+            case "malformed": ImageError.malformed(message);
+            case "too_large": ImageError.too_large(message);
+            case "already_closed": ImageError.released;
+            case _: ImageError.failed(failure.code(), message);
+        }
+    }
+}
+
+test "limits are checked when they are made" {
+    test.is(Limits().max_pixels(), 50000000);
+    test.is(Codes().limits(Limits(max_width: 10)), [67108864, 10, 16384, 50000000, 536870912]);
+    for [0, 65536] -> side {
+        test.is(
+            test.throws(ImageError) {
+                Limits(max_height: side);
+            },
+            ImageError.invalid_argument("max_width and max_height must be between 1 and 65535")
+        );
+    }
+    test.is(
+        test.throws(ImageError) {
+            Limits(max_memory: 0);
+        },
+        ImageError.invalid_argument("limits must be positive")
+    );
+    test.is(
+        test.throws(ImageError) {
+            EncodedImage(bytes: [byte(1), byte(2)], limits: Limits(max_input_bytes: 1));
+        },
+        ImageError.too_large("the input has 2 bytes, more than max_input_bytes")
+    );
+}
+
+test "the enums map to the extension's codes and back" {
+    let codes = Codes();
+    test.is(codes.format_code(Format.jpeg), 1);
+    test.is(codes.format(0), Format.png);
+    for 0..4 -> code {
+        test.is(codes.layout_code(codes.layout(code)), code);
+    }
+    test.is(codes.orientation(6), Orientation.rotate_90);
+    test.is(codes.orientation(0), Orientation.normal);
+    test.is(codes.orientation(9), Orientation.normal);
+    test.is(codes.filter_code(Filter.lanczos3), 5);
+    test.is(codes.compression_code(Compression.best), 2);
+}

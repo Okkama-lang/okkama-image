@@ -1,0 +1,190 @@
+module suite/errors;
+
+import "src/image" take EncodedImage, Pixels, Picture, Layout, Limits, ImageError;
+import "checksum/crc" take Crc32;
+import "encoding/binary" take IntegerBytes, Signedness;
+import "encoding/utf" take ByteOrder, Utf8Encoded;
+
+// Untrusted input and bad arguments end in typed errors: not an image,
+// truncated, a header that claims more than the limits, too much input or
+// memory, and values out of range.
+
+// Generated inputs.
+object Fixtures {
+    // The fixtures.
+    Fixtures() {}
+
+    // A small RGB picture.
+    async picture() is Picture {
+        let bytes = (0..30 * 20 * 3).map() -> i {
+            byte((i * 7) % 256);
+        };
+        await Pixels(width: 30, height: 20, layout: Layout.rgb, bytes: bytes).picture();
+    }
+
+    // n as 4 bytes, big-endian.
+    be32(n is int) is @byte {
+        IntegerBytes(value: n, size: 4, signedness: Signedness.unsigned, order: ByteOrder.big)
+            .bytes();
+    }
+
+    // png with IHDR claiming width x height (the CRC recomputed): bytes 16
+    // to 24 are the dimensions, 12 to 29 the chunk type and data.
+    claiming(png is @byte, width is int, height is int) is @byte {
+        let header = Utf8Encoded("IHDR").bytes() + self.be32(width) + self.be32(height) +
+            png.slice(24, 29);
+        png.slice(0, 12) + header + self.be32(Crc32(header).checksum()) + png.slice(33, png.size());
+    }
+
+    // The ImageError's case name, or "decoded".
+    async outcome(image is EncodedImage) is string {
+        try {
+            await image.picture();
+            "decoded";
+        }
+        catch ImageError.unsupported_format(_m) {
+            "unsupported_format";
+        }
+        catch ImageError.malformed(_m) {
+            "malformed";
+        }
+        catch ImageError.too_large(_m) {
+            "too_large";
+        }
+        catch ImageError.invalid_argument(_m) {
+            "invalid_argument";
+        }
+    }
+}
+
+async test "what is not PNG or JPEG is unsupported_format" {
+    let f = Fixtures();
+    let gif = Utf8Encoded("GIF89a").bytes() + [byte(1), byte(0), byte(1), byte(0)];
+    let svg = Utf8Encoded("<svg xmlns='http://www.w3.org/2000/svg'/>").bytes();
+    for [[], [byte(137)], gif, svg, [byte(255), byte(216)]] -> bytes {
+        test.is(await f.outcome(EncodedImage(bytes: bytes)), "unsupported_format");
+    }
+    test.is(
+        test.throws(ImageError) {
+            await EncodedImage(bytes: []).info();
+        },
+        ImageError.unsupported_format("the input is empty")
+    );
+}
+
+async test "every truncation of a PNG is malformed" {
+    let f = Fixtures();
+    let png = (await (await f.picture()).png()).bytes();
+    for 8..png.size() - 12 -> cut {
+        test.is(await f.outcome(EncodedImage(bytes: png.slice(0, cut))), "malformed");
+    }
+}
+
+async test "a JPEG cut before its image data is malformed" {
+    let f = Fixtures();
+    let jpeg = (await (await f.picture()).jpeg()).bytes();
+    for [3, 10, 20, 100, 200] -> cut {
+        test.is(await f.outcome(EncodedImage(bytes: jpeg.slice(0, cut))), "malformed");
+    }
+}
+
+async test "a header that claims a huge image is too_large before decoding" {
+    let f = Fixtures();
+    let png = (await (await f.picture()).png()).bytes();
+    let claim = EncodedImage(bytes: f.claiming(png, 60000, 60000));
+    let info = await claim.info();
+    test.is([info.width(), info.height()], [60000, 60000]);
+    test.is(await f.outcome(claim), "too_large");
+    test.is(
+        test.throws(ImageError) {
+            await claim.thumbnail(width: 100, height: 100);
+        },
+        ImageError.too_large(
+            "the image is 60000 × 60000, more than max_width × max_height (16384 × 16384)"
+        )
+    );
+    // Within the sides but not the pixel count, then within both but not
+    // the memory.
+    test.is(await f.outcome(EncodedImage(bytes: f.claiming(png, 10000, 6000))), "too_large");
+    let open = Limits(
+        max_width: 65535,
+        max_height: 65535,
+        max_pixels: 4294836225,
+        max_memory: 268435456
+    );
+    test.is(
+        await f.outcome(EncodedImage(bytes: f.claiming(png, 40000, 40000), limits: open)),
+        "too_large"
+    );
+}
+
+async test "limits on input, dimensions, pixels and memory" {
+    let f = Fixtures();
+    let png = (await (await f.picture()).png()).bytes();
+    test.is(
+        test.throws(ImageError) {
+            EncodedImage(bytes: png, limits: Limits(max_input_bytes: 10));
+        },
+        ImageError.too_large(
+            "the input has " + png.size().string() + " bytes, more than max_input_bytes"
+        )
+    );
+    for [
+        Limits(max_width: 29),
+        Limits(max_height: 19),
+        Limits(max_pixels: 599),
+        Limits(max_memory: 5000)
+    ] -> limits {
+        test.is(await f.outcome(EncodedImage(bytes: png, limits: limits)), "too_large");
+    }
+    test.is(await f.outcome(EncodedImage(bytes: png, limits: Limits(max_pixels: 600))), "decoded");
+}
+
+async test "arguments out of range are invalid_argument" {
+    let f = Fixtures();
+    let picture = await f.picture();
+    for [0, 101, -5] -> quality {
+        test.is(
+            test.throws(ImageError) {
+                await picture.jpeg(quality: quality);
+            },
+            ImageError.invalid_argument("JPEG quality must be between 1 and 100")
+        );
+    }
+    for [0, -1] -> side {
+        test.is(
+            test.throws(ImageError) {
+                await picture.thumbnail(width: side, height: 10);
+            },
+            ImageError.invalid_argument("width must be positive")
+        );
+    }
+    // An Okkama int beyond 64 bits does not fit the native side.
+    test.is(
+        test.throws(ImageError) {
+            await picture.resized(width: 10, height: 18446744073709551616);
+        },
+        ImageError.invalid_argument("integer does not fit i64")
+    );
+    test.is(
+        test.throws(ImageError) {
+            await Pixels(width: 4, height: 4, layout: Layout.rgb, bytes: [byte(0)]).picture();
+        },
+        ImageError.invalid_argument("4 × 4 Rgb pixels are 48 bytes, not 1")
+    );
+    test.is(
+        test.throws(ImageError) {
+            await Pixels(width: 20000, height: 1, layout: Layout.gray, bytes: []).picture();
+        },
+        ImageError.too_large(
+            "the image is 20000 × 1, more than max_width × max_height (16384 × 16384)"
+        )
+    );
+    let png = (await picture.png()).bytes();
+    test.is(
+        test.throws(ImageError) {
+            await EncodedImage(bytes: png).thumbnail(width: 10, height: 10, quality: 0);
+        },
+        ImageError.invalid_argument("JPEG quality must be between 1 and 100")
+    );
+}

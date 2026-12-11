@@ -1,0 +1,272 @@
+module suite/codec;
+
+import "src/image" take EncodedImage, Pixels, Layout, Format, Filter, Compression, Limits,
+    Orientation, ImageError;
+import "checksum/crc" take Crc32;
+import "encoding/binary" take IntegerBytes, Signedness;
+import "encoding/utf" take ByteOrder, Utf8Encoded;
+
+// Round trips through the extension: PNG is lossless in every layout, JPEG
+// keeps the dimensions, EXIF orientation is reported and applied, thumbnails
+// fit their box, and pictures keep their limits.
+
+// Generated inputs.
+object Fixtures {
+    // The fixtures.
+    Fixtures() {}
+
+    // width x height pixels of layout, a different byte at every position.
+    pixels(width is int, height is int, layout is Layout) is @byte {
+        let channels = match layout {
+            case Layout.gray: 1;
+            case Layout.gray_alpha: 2;
+            case Layout.rgb: 3;
+            case Layout.rgba: 4;
+        };
+        (0..width * height * channels).map() -> i {
+            byte((i * 37 + (i / 7).int()) % 256);
+        };
+    }
+
+    // n as 4 bytes, big-endian.
+    be32(n is int) is @byte {
+        IntegerBytes(value: n, size: 4, signedness: Signedness.unsigned, order: ByteOrder.big)
+            .bytes();
+    }
+
+    // A PNG chunk: length, type, data, CRC of type and data.
+    chunk(kind is string, data is @byte) is @byte {
+        let typed = Utf8Encoded(kind).bytes() + data;
+        self.be32(data.size()) + typed + self.be32(Crc32(typed).checksum());
+    }
+
+    // A little-endian TIFF block whose one IFD entry is Orientation = value.
+    exif(value is int) is @byte {
+        [
+            byte(73),
+            byte(73),
+            byte(42),
+            byte(0),
+            byte(8),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(1),
+            byte(0),
+            byte(18),
+            byte(1),
+            byte(3),
+            byte(0),
+            byte(1),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(value),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(0),
+            byte(0)
+        ];
+    }
+
+    // png with an eXIf chunk right after IHDR (the signature and IHDR are
+    // its first 33 bytes).
+    oriented(png is @byte, value is int) is @byte {
+        png.slice(0, 33) + self.chunk("eXIf", self.exif(value)) + png.slice(33, png.size());
+    }
+}
+
+async test "PNG round trips are lossless in every layout and compression" {
+    let f = Fixtures();
+    for [Layout.gray, Layout.gray_alpha, Layout.rgb, Layout.rgba] -> layout {
+        let pixels = f.pixels(23, 11, layout);
+        let picture = await Pixels(width: 23, height: 11, layout: layout, bytes: pixels).picture();
+        test.is(picture.source(), Maybe<Format>.none);
+        for [Compression.fast, Compression.balanced, Compression.best] -> compression {
+            let png = await picture.png(compression: compression);
+            let info = await png.info();
+            test.is(info.format(), Format.png);
+            test.is([info.width(), info.height(), info.bit_depth()], [23, 11, 8]);
+            test.is(info.layout(), layout);
+            test.is(info.orientation(), Orientation.normal);
+            let back = await png.picture();
+            test.is([back.width(), back.height()], [23, 11]);
+            test.is(back.layout(), layout);
+            test.is(back.source(), Maybe.some(Format.png));
+            test.is(await back.pixels(), pixels);
+        }
+    }
+}
+
+async test "JPEG keeps the dimensions and drops alpha" {
+    let f = Fixtures();
+    for [Layout.gray, Layout.gray_alpha, Layout.rgb, Layout.rgba] -> layout {
+        let picture = await Pixels(
+            width: 40,
+            height: 24,
+            layout: layout,
+            bytes: f.pixels(40, 24, layout)
+        )
+            .picture();
+        let jpeg = await picture.jpeg(quality: 90);
+        let info = await jpeg.info();
+        test.is(info.format(), Format.jpeg);
+        test.is([info.width(), info.height()], [40, 24]);
+        let expected = match layout {
+            case Layout.gray, Layout.gray_alpha: Layout.gray;
+            case _: Layout.rgb;
+        };
+        test.is(info.layout(), expected);
+        let back = await jpeg.picture();
+        test.is(back.layout(), expected);
+        test.is(back.source(), Maybe.some(Format.jpeg));
+    }
+}
+
+async test "EXIF orientation is reported and applied" {
+    let f = Fixtures();
+    // [[1 2 3] [4 5 6]], one gray byte per letter.
+    let abc = [byte(1), byte(2), byte(3), byte(4), byte(5), byte(6)];
+    let stored = await (await Pixels(width: 3, height: 2, layout: Layout.gray, bytes: abc)
+        .picture())
+        .png();
+    let expected = [
+        [1, 2, 3, 4, 5, 6],
+        [3, 2, 1, 6, 5, 4],
+        [6, 5, 4, 3, 2, 1],
+        [4, 5, 6, 1, 2, 3],
+        [1, 4, 2, 5, 3, 6],
+        [4, 1, 5, 2, 6, 3],
+        [6, 3, 5, 2, 4, 1],
+        [3, 6, 2, 5, 1, 4]
+    ];
+    let orientations = [
+        Orientation.normal,
+        Orientation.flip_horizontal,
+        Orientation.rotate_180,
+        Orientation.flip_vertical,
+        Orientation.rotate_90_flip_horizontal,
+        Orientation.rotate_90,
+        Orientation.rotate_270_flip_horizontal,
+        Orientation.rotate_270
+    ];
+    for 1..9 -> value {
+        let image = EncodedImage(bytes: f.oriented(stored.bytes(), value));
+        let info = await image.info();
+        test.is(info.orientation(), orientations[value - 1]);
+        test.is([info.width(), info.height()], [3, 2]);
+        let upright = if value >= 5: [2, 3] else: [3, 2];
+        test.is([info.upright_width(), info.upright_height()], upright);
+        let applied = await image.picture();
+        test.is([applied.width(), applied.height()], upright);
+        let values = (await applied.pixels()).map() -> b {
+            b.int();
+        };
+        test.is(values, expected[value - 1]);
+        let kept = await image.picture(apply_orientation: false);
+        test.is(await kept.pixels(), abc);
+        // The one-call thumbnail applies it too.
+        let thumbnail = await image.thumbnail(width: 10, height: 10, format: Format.png);
+        let small = await thumbnail.info();
+        test.is([small.width(), small.height()], upright);
+        test.is(small.orientation(), Orientation.normal);
+    }
+}
+
+async test "thumbnails fit their box, keep the aspect ratio and never enlarge" {
+    let f = Fixtures();
+    let picture = await Pixels(
+        width: 400,
+        height: 300,
+        layout: Layout.rgb,
+        bytes: f.pixels(400, 300, Layout.rgb)
+    )
+        .picture();
+    let cases = [
+        [100, 100, 100, 75],
+        [100, 30, 40, 30],
+        [500, 500, 400, 300],
+        [1, 1, 1, 1],
+        [399, 1000, 399, 299]
+    ];
+    for cases -> c {
+        for [
+            Filter.nearest,
+            Filter.box,
+            Filter.bilinear,
+            Filter.catmull_rom,
+            Filter.mitchell,
+            Filter.lanczos3
+        ] -> filter {
+            let small = await picture.thumbnail(width: c[0], height: c[1], filter: filter);
+            test.is([small.width(), small.height()], [c[2], c[3]]);
+            test.is(small.source(), Maybe<Format>.none);
+        }
+    }
+    let stretched = await picture.resized(width: 37, height: 91);
+    test.is([stretched.width(), stretched.height()], [37, 91]);
+    test.is((await stretched.pixels()).size(), 37 * 91 * 3);
+    let png = await picture.png();
+    let one_call = await png.thumbnail(width: 64, height: 64, format: Format.png);
+    let info = await one_call.info();
+    test.is([info.width(), info.height()], [64, 48]);
+    test.is(info.format(), Format.png);
+}
+
+async test "a uniform picture stays uniform when resized" {
+    let red = (0..60 * 40 * 3).map() -> i {
+        match i % 3 {
+            case 0: byte(200);
+            case 1: byte(10);
+            case _: byte(30);
+        }
+    };
+    let picture = await Pixels(width: 60, height: 40, layout: Layout.rgb, bytes: red).picture();
+    let small = await picture.resized(width: 13, height: 7, filter: Filter.lanczos3);
+    let pixels = await small.pixels();
+    test.is(pixels.slice(0, 3), [byte(200), byte(10), byte(30)]);
+    test.is(pixels.slice(pixels.size() - 3, pixels.size()), [byte(200), byte(10), byte(30)]);
+}
+
+async test "enlarging 60 x 40 to 2400 x 1600 covers the source exactly" {
+    // The source rows of the last band of 64 came to 40.00000000000001 in
+    // floating point, past the source, and the resize failed.
+    let picture = await Pixels(
+        width: 60,
+        height: 40,
+        layout: Layout.rgb,
+        bytes: Fixtures().pixels(60, 40, Layout.rgb)
+    ).picture();
+    for [Filter.nearest, Filter.bilinear, Filter.lanczos3] -> filter {
+        let large = await picture.resized(width: 2400, height: 1600, filter: filter);
+        test.is([large.width(), large.height()], [2400, 1600]);
+    }
+}
+
+async test "pictures keep their limits through resizing and encoding" {
+    let f = Fixtures();
+    let limits = Limits(max_width: 500, max_height: 400, max_pixels: 150000);
+    let picture = await Pixels(
+        width: 50,
+        height: 40,
+        layout: Layout.gray,
+        bytes: f.pixels(50, 40, Layout.gray),
+        limits: limits
+    )
+        .picture();
+    test.is(picture.limits().max_width(), 500);
+    test.is(picture.limits().max_pixels(), 150000);
+    let wide = await picture.resized(width: 500, height: 300);
+    test.is(wide.limits().max_height(), 400);
+    test.is(
+        test.throws(ImageError) {
+            await picture.resized(width: 501, height: 10);
+        },
+        ImageError.too_large("the result is 501 × 10, more than max_width × max_height (500 × 400)")
+    );
+    let png = await picture.png();
+    test.is(png.limits().max_width(), 500);
+}
