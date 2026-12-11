@@ -11,15 +11,14 @@ on the blocking pool, cancellable.
 Status: 0.1.0, work in progress on branch `work/image-package`. Not released, not tagged, not
 published to any registry.
 
-License: not chosen yet. The owner has not picked a license for this repository; until he does, no
-license is granted. Do not add one without his decision.
+License: MIT OR Apache-2.0, at your option; see [License](#license).
 
 ## Requirements and compatibility
 
 | Component | Version | Notes |
 |---|---|---|
-| Okkama / Blade | 0.7.3 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
-| Okkama Rust SDK | `okkama-ext` 0.1.0, ABI 1, as in the SDK 0.7.4 candidate (Okkama `release/074` at `183536218c49`, crates with LICENSE; accepted on `9b0bcf240c62`) | **not published yet**; packed locally with Okkama's own `tools/sdk/check.py`, see [Install](#install) |
+| Okkama / Blade | 0.7.5 (released archives, sha256 checked and pinned) | `blade build/run` with `[native]`, `okkama run --ext`; the state-memory accounting was also checked on a host built from the 0.7.4 candidate (see [Limits and memory](#limits-and-memory)) |
+| Okkama Rust SDK | `okkama-ext` 0.1.0 from crates.io, ABI 1, MIT OR Apache-2.0 | `native/Cargo.lock` pins the checksums of the three SDK crates |
 | Rust | 1.97 or later (edition 2024) | builds the extension through Blade; no C toolchain, no system libraries |
 | `image` | 0.25.10 (pinned; MIT or Apache-2.0) | PNG decoding (`png` underneath), the JPEG encoder |
 | `zune-jpeg` | 0.5.15 (pinned; MIT, Apache-2.0 or Zlib) | JPEG decoding, strict mode, SIMD |
@@ -29,7 +28,7 @@ license is granted. Do not add one without his decision.
 | Platform | Okkama side (check, module tests, Blade sync) | Rust core (codec, hostile-input, memory tests) | Extension, `blade build/run`, Okkama suites |
 |---|---|---|---|
 | macOS arm64 | verified locally, CI | verified locally, CI | verified locally (clean consumer, `env -i`), CI |
-| Linux x86_64 | CI | CI | CI, natively on an x86_64 runner with the packed SDK candidate (see [CI](#ci)) |
+| Linux x86_64 | CI | CI | CI, natively on an x86_64 runner with `okkama-ext` 0.1.0 from crates.io (see [CI](#ci)) |
 
 ## Install
 
@@ -47,50 +46,13 @@ allow = ["image"]
 `blade sync` installs it into `pkg/image`; `blade build` compiles the extension with
 `cargo build --release --locked` (a Rust toolchain is required) and `blade run` loads it.
 
-**Until the SDK is published.** `native/Cargo.toml` asks for `okkama-ext = "0.1.0"` as it will be on
-crates.io, with no `path`, `git` or `[patch]`, and `native/Cargo.lock` records the three SDK crates as
-crates.io packages without a checksum, so any packed SDK 0.1.0 fits. This repository ships no SDK
-code. Cargo finds the SDK through source replacement:
+`native/Cargo.toml` asks for `okkama-ext = "0.1.0"` from crates.io, with no `path`, `git` or
+`[patch]`, and `native/Cargo.lock` pins the checksums of the three SDK crates. To build against an
+unreleased SDK instead, pack it from an Okkama checkout with `scripts/sdk-candidate.sh
+/PATH/TO/okkama /PATH/TO/sdk` and put the `config.toml` it writes in the project's
+`.cargo/config.toml` (Cargo source replacement).
 
-1. In a git checkout of `Okkama-lang/okkama` with the SDK revision at `HEAD` (shallow and sparse is
-   enough: `okkama-rs/` and `tools/sdk/`), run `scripts/sdk-candidate.sh /PATH/TO/okkama /PATH/TO/sdk`.
-   It packs `okkama-ext-abi`, `okkama-ext-macros` and `okkama-ext` with the packaging stage of
-   Okkama's own `tools/sdk/check.py` (`git archive` of the commit, `publish = false` lifted in that
-   throwaway copy, `cargo package` with verification), so the `.crate` files are byte for byte the
-   ones a release would publish, and prints their sha256 (extra `NAME-VERSION.crate=SHA256`
-   arguments must match). It writes `/PATH/TO/sdk/crates`, a Cargo directory source with the packed
-   SDK and every crates.io package of `native/Cargo.lock` (downloaded and checked against the lock's
-   checksums), and `/PATH/TO/sdk/config.toml`.
-2. Put that `config.toml` where Cargo reads it for the project's build: the project's
-   `.cargo/config.toml` (keep it out of version control) or `$CARGO_HOME/config.toml`. It reads:
-
-   ```toml
-   [source.crates-io]
-   replace-with = "okkama-sdk-candidate"
-
-   [source.okkama-sdk-candidate]
-   directory = "/PATH/TO/sdk/crates"
-   ```
-
-For the SDK 0.7.4 candidate (`183536218c4974dbe638a881cd6d367ef29e029f`) the packed crates are as
-below; each carries the project's LICENSE (Okkama #1238). CI requires these bytes.
-
-| Crate | sha256 |
-|---|---|
-| `okkama-ext-0.1.0.crate` | `be7ae499fa33d0f86a050ad5617bd84e6b1868ef93a1817e1c9d1b85d4a39211` |
-| `okkama-ext-abi-0.1.0.crate` | `514da5d29c86586aa61706bfe736e4fcc135dc39fb5e3d5f6d82501f8a8e3554` |
-| `okkama-ext-macros-0.1.0.crate` | `50951a7998385bfa24c90fdb6b473339191c8af81a6381095d5aa902a7404699` |
-
-**Candidate run** (not a release check): on that commit, released Okkama 0.7.3 and Rust 1.97.1,
-the clean consumer, the suites and `declared.ok` (each plain and with `OKKAMA_EXT_CHECK=1`) passed
-locally on macOS arm64 and in CI on Linux x86_64 and macOS arm64
-([run 47501128905](https://github.com/Okkama-lang/okkama-image/actions/runs/47501128905)). Inputs,
-sha256 and results: [docs/verification.md](docs/verification.md).
-
-Once the SDK is on crates.io the replacement goes away and the lock gets the published checksums
-(`cargo update -p okkama-ext -p okkama-ext-abi -p okkama-ext-macros` in `native/`).
-
-`scripts/okkama-tests.sh` does all of this for an independent project in an empty environment
+`scripts/okkama-tests.sh` installs the package this way for an independent project in an empty environment
 (`env -i`, its own empty `HOME` and `CARGO_HOME`), from a copy of this repository.
 
 ## Quickstart
@@ -468,9 +430,6 @@ cargo test --locked --manifest-path core/Cargo.toml --test memory -- --test-thre
 # Timings and the resizer comparison (release build, not part of CI)
 cargo test --release --manifest-path core/Cargo.toml --test timing -- --ignored --nocapture --test-threads=1
 
-# Pack the SDK (once per SDK revision; see Install)
-scripts/sdk-candidate.sh /path/to/okkama /path/to/sdk
-
 # End to end in an empty environment (env -i, empty HOME and CARGO_HOME): blade new,
 # a copy of this repository as a path dependency, blade sync, blade build (cargo
 # build --release --locked), blade run of the quickstart (output compared),
@@ -496,20 +455,17 @@ decode and 4089 are refused, all with classified errors and none beyond the limi
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml), on pushes and pull requests, read-only
 token, no secrets ([runs](https://github.com/Okkama-lang/okkama-image/actions/workflows/ci.yml)):
 
-- **okkama** (Ubuntu 24.04, x86_64): installs released Okkama 0.7.3 (sha256 checked against the
+- **okkama** (Ubuntu 24.04, x86_64): installs released Okkama 0.7.5 (sha256 checked against the
   release and pinned) and runs `scripts/check.sh`.
 - **core** (Ubuntu 24.04 x86_64 and macOS 15 arm64): `rustfmt --check` (core and native glue),
   clippy `-D warnings`, `--locked` build, codec, hostile-input and memory tests.
-- **sdk**: picks where the SDK comes from: the commit in `OKKAMA_SDK_COMMIT` (or the `sdk_candidate`
-  input of a manual run), else crates.io once `okkama-ext` 0.1.0 is published there.
-- **extension** (natively on Ubuntu 24.04 x86_64 and macOS 15 arm64, no emulation): checks out the
-  public Okkama at that commit (sparse: `okkama-rs/`, `tools/sdk/`), packs the SDK with
-  `scripts/sdk-candidate.sh` and requires each `.crate` to have the sha256 pinned in
-  `OKKAMA_SDK_CRATE_SHA256` (the values above), then runs `scripts/okkama-tests.sh`: the clean
-  consumer in an empty environment, the quickstart through `blade build`/`blade run`,
-  `--no-native`, `ext declare`, the suites plain and with `OKKAMA_EXT_CHECK=1`, and the declared
-  pixel memory. Without a candidate and without a published SDK the job fails with BLOCKED, never
-  green.
+- **sdk**: the SDK is `okkama-ext` 0.1.0 from crates.io (checked against `native/Cargo.lock`); a
+  manual run may pack an unreleased SDK instead through both inputs `sdk_candidate` and
+  `sdk_crate_sha256`.
+- **extension** (natively on Ubuntu 24.04 x86_64 and macOS 15 arm64, no emulation): runs
+  `scripts/okkama-tests.sh`: the clean consumer in an empty environment, the quickstart through
+  `blade build`/`blade run`, `--no-native`, `ext declare`, the suites plain and with
+  `OKKAMA_EXT_CHECK=1`, and the declared pixel memory.
 
 ## Findings
 
@@ -529,8 +485,8 @@ then the SDK 0.7.4 candidate):
   because the codecs offer nothing to poll from or interrupt.
 - [#1290](https://github.com/Okkama-lang/okkama/issues/1290) (SDK): results discarded after a
   cancellation; harmless here, every call is pure, so `Taken` is not needed.
-- [#1238](https://github.com/Okkama-lang/okkama/issues/1238) (SDK): not on crates.io yet; CI packs
-  the candidate from the public Okkama repository instead.
+- [#1238](https://github.com/Okkama-lang/okkama/issues/1238) (SDK): published on crates.io as
+  `okkama-ext` 0.1.0; the package builds against it.
 
 ## Layout
 
@@ -558,7 +514,27 @@ scripts/              check.sh, okkama-tests.sh (clean consumer), install-okkama
   and with `OKKAMA_EXT_CHECK=1`, declared pixel memory). The state-memory measurements above also
   ran on a host built from the 0.7.4 candidate. In CI as well.
 - **Linux x86_64**: in CI, natively on a GitHub-hosted x86_64 runner, all jobs including the
-  extension with the packed SDK candidate (crate sha256 as pinned); acceptance run on
+  extension with `okkama-ext` 0.1.0 from crates.io; earlier acceptance run on
   `9b0bcf240c62` [47497425233](https://github.com/Okkama-lang/okkama-image/actions/runs/47497425233),
   candidate run on `183536218c49` [47501128905](https://github.com/Okkama-lang/okkama-image/actions/runs/47501128905).
 - Extensions load on Unix only (ABI 1); there is no Windows build.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+  <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this package by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without
+any additional terms or conditions.
+
+The native library is built from `native/` and `core/` together with the Rust crates pinned in
+`native/Cargo.lock` and the Okkama Rust SDK. Those keep their own licenses, and whoever
+distributes a built library has to follow them too. The SDK crates it builds against
+(`okkama-ext`, `okkama-ext-abi` and `okkama-ext-macros` 0.1.0 from crates.io) are MIT OR
+Apache-2.0.
